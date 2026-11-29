@@ -7,9 +7,11 @@
 # step): same AROPD estimator and scope locks (single teacher, synchronous, one
 # sample per prompt, one optimizer update per rollout, no reward). The student
 # rollout, the teacher anchor replay and the student replay all see the same
-# pixel_values / image_grid_thw and M-RoPE position ids; QwenVLARStage.replay
-# raises on prompt/response row skew or on image tokens, grid and pixels that
-# disagree, and AROPD raises on a misaligned or non-finite teacher anchor.
+# pixel_values / image_grid_thw and M-RoPE position ids; QwenVLChatTemplateStage
+# raises at embed time on image tokens, grid and pixels that disagree or on
+# non-finite pixels, QwenVLARStage.replay raises on prompt/response row skew or
+# unpaired pixel_values / image_grid_thw rows, and AROPD raises on a misaligned
+# or non-finite teacher anchor.
 #
 # Teacher: the frozen LoRA adapter named `teacher` (backend.lora_cfg.frozen_adapters),
 # same backbone and therefore the same tokenizer/vocabulary as the student. Build
