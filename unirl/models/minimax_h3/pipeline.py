@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Tuple
 
+from diffusers.modular_pipelines.minimax_h3.before_denoise import patchify_video_latents
+
 from unirl.config.require import require
 from unirl.models.types.pipeline import Pipeline
 from unirl.sde.kernels import StepStrategy
@@ -27,7 +29,6 @@ from .vae import (
     MiniMaxH3AudioDecodeStage,
     MiniMaxH3VideoDecodeStage,
 )
-from .vendor import patchify_video_latents
 
 
 class MiniMaxH3Pipeline(Pipeline):
