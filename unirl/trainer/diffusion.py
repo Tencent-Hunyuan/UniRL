@@ -11,6 +11,7 @@ import torch
 from hydra.utils import get_class, get_object, instantiate
 from omegaconf import DictConfig, OmegaConf
 
+from unirl.data.data_source import MultimodalRLDataSource
 from unirl.distributed.group.placement import placement, remote
 from unirl.distributed.tensor import hydrate
 from unirl.reward.service import score_and_attach
@@ -1286,8 +1287,11 @@ class DiffusionTrainer(BaseTrainer):
                     f"save_interval={save_interval} is not a multiple of accumulate_rollouts={acc}: "
                     "checkpoints are written between windows, so this cadence would never fire."
                 )
-        for _ in range(start_rollout):
-            self.data_source.get_samples(self.batch_size)
+        if type(self.data_source) is MultimodalRLDataSource:
+            self.data_source.skip_batches(start_rollout)
+        else:
+            for _ in range(start_rollout):
+                self.data_source.get_samples(self.batch_size)
         self._init_wandb(num_rollouts=num_rollouts)
         try:
             if self.eval_interval > 0:
