@@ -156,6 +156,8 @@ class MultimodalRLDataSource:
 
     def skip_batches(self, count: int) -> None:
         """Advance the training loader without materializing historical requests."""
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError(f"MultimodalRLDataSource.skip_batches: count must be a non-negative int, got {count!r}.")
         for _ in range(count):
             self._next_prompt_examples()
 
