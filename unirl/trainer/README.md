@@ -371,7 +371,11 @@ so EMA decay schedules continue) and resumes the loop from the saved step.
 Synchronous Sample-based trainers continue `training_progress` and
 driver-authored x_T scheduling, fast-forward a deterministically seeded data
 stream, and force the restored weights into a freshly started rollout engine
-when needed. Async AR/diffusion resume reads the backend optimizer count as the
+when needed. On resume, the synchronous diffusion trainer advances the built-in
+`MultimodalRLDataSource` one prompt batch per completed rollout without
+decoding its condition images or videos. Other data sources advance through
+`get_samples` for each completed rollout.
+Async AR/diffusion resume reads the backend optimizer count as the
 train version, fast-forwards the deterministic input stream to the saved
 rollout step, and syncs those restored weights into the fresh engine.
 `AgenticTrainer` uses the same backend optimizer count for its next published
