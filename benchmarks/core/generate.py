@@ -7,8 +7,9 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Callable, Dict, List, Tuple
 
 import requests
 
@@ -61,6 +62,7 @@ def run_t2i(
     batch_size: int,
     seed: int,
     gen_kwargs: Dict,
+    publish_generation: Callable[[], object],
     shard: Tuple[int, int] = (0, 1),
     linspace_sigmas: bool = False,
     prompt_seed: bool = False,
@@ -77,9 +79,7 @@ def run_t2i(
     pipe = _load_pipe(ckpt)
     call_kwargs = dict(gen_kwargs)
     if linspace_sigmas:
-        steps = int(gen_kwargs.get("num_inference_steps") or 0)
-        if steps <= 0:
-            raise ValueError("linspace_sigmas requires num_inference_steps in gen defaults/CLI")
+        steps = gen_kwargs["num_inference_steps"]
         call_kwargs["sigmas"] = list(np.linspace(1.0, 1.0 / steps, steps))
 
     def _seed(p: int, s: int) -> int:
@@ -88,13 +88,15 @@ def run_t2i(
             return (seed + h + s) % (2**31)
         return seed + 1000 * p + s
 
-    images_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     for i in range(0, len(jobs), batch_size):
         batch = jobs[i : i + batch_size]
         gen_dev = "cpu" if prompt_seed else "cuda"
         generators = [torch.Generator(gen_dev).manual_seed(_seed(p, s)) for p, s in batch]
         images = pipe(prompt=[prompts[p] for p, _ in batch], generator=generators, **call_kwargs).images
+        if i == 0:
+            publish_generation()
+            images_dir.mkdir(parents=True, exist_ok=True)
         for (p, s), img in zip(batch, images):
             target = image_path(images_dir, p, s)
             tmp = target.with_suffix(".tmp.png")
@@ -116,10 +118,20 @@ def read_completions(path: Path) -> List[Dict]:
     return rows
 
 
-def server_model(endpoint: str) -> str:
-    resp = _session().get(f"{endpoint.rstrip('/')}/v1/models", timeout=30)
-    resp.raise_for_status()
-    return resp.json()["data"][0]["id"]
+def server_model_source(endpoint: str) -> Dict:
+    with _session() as session:
+        try:
+            resp = session.get(f"{endpoint.rstrip('/')}/v1/models", timeout=30)
+            resp.raise_for_status()
+            card = resp.json()["data"][0]
+            model = card["id"]
+        except (requests.RequestException, KeyError, IndexError, TypeError) as exc:
+            raise SystemExit(
+                f"cannot identify the model at {endpoint}: {exc}; use --tag alone for offline scoring"
+            ) from exc
+    if not isinstance(model, str) or not model.strip():
+        raise SystemExit(f"{endpoint}: /v1/models returned an empty or invalid model ID")
+    return {"model": model, "model_root": card.get("root"), "model_parent": card.get("parent")}
 
 
 def run_text(
@@ -128,7 +140,9 @@ def run_text(
     endpoint: str,
     *,
     samples_per_prompt: int,
-    gen: Dict,
+    request_params: Dict,
+    prompt_suffix: str,
+    publish_generation: Callable[[], object],
     concurrency: int = 8,
 ) -> None:
     """Sample ``samples_per_prompt`` completions per item from an OpenAI-compatible server into ``out_file``."""
@@ -138,42 +152,38 @@ def run_text(
         print("[text] all completions present — nothing to generate")
         return
 
-    model = server_model(endpoint)
     url = f"{endpoint.rstrip('/')}/v1/chat/completions"
-    suffix = gen.get("prompt_suffix", "")
-    base_payload = {
-        "model": model,
-        "temperature": gen.get("temperature", 0.6),
-        "top_p": gen.get("top_p", 0.95),
-        "max_tokens": gen.get("max_tokens", 16384),
-    }
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    session = _session()
     lock = threading.Lock()
     progress = {"done": 0}
+    out = None
 
     def one(job: Tuple[Dict, int]) -> None:
+        nonlocal out
         item, s = job
-        payload = dict(base_payload, messages=[{"role": "user", "content": item["problem"] + suffix}])
+        payload = dict(request_params, messages=[{"role": "user", "content": item["problem"] + prompt_suffix}])
         last_exc = None
         for attempt in range(3):
             try:
                 resp = session.post(url, json=payload, timeout=3600)
                 resp.raise_for_status()
                 text = resp.json()["choices"][0]["message"]["content"] or ""
-                with lock:
-                    out.write(json.dumps({"id": item["id"], "sample": s, "response": text}) + "\n")
-                    out.flush()
-                    progress["done"] += 1
-                    if progress["done"] % 20 == 0:
-                        print(f"[text] {progress['done']}/{len(jobs)}", flush=True)
-                return
+                break
             except Exception as exc:  # noqa: BLE001 — retry any transport/server hiccup
                 last_exc = exc
                 time.sleep(5 * (attempt + 1))
-        print(f"[text] FAILED {item['id']}#{s}: {last_exc}", flush=True)
+        else:
+            print(f"[text] FAILED {item['id']}#{s}: {last_exc}", flush=True)
+            return
+        with lock:
+            if out is None:
+                publish_generation()
+                out = files.enter_context(out_file.open("a"))
+            out.write(json.dumps({"id": item["id"], "sample": s, "response": text}) + "\n")
+            out.flush()
+            progress["done"] += 1
+            if progress["done"] % 20 == 0:
+                print(f"[text] {progress['done']}/{len(jobs)}", flush=True)
 
-    with open(out_file, "a") as out:
-        with ThreadPoolExecutor(max_workers=concurrency) as pool:
-            list(pool.map(one, jobs))
+    with _session() as session, ExitStack() as files, ThreadPoolExecutor(max_workers=concurrency) as pool:
+        list(pool.map(one, jobs))
     print(f"[text] {progress['done']}/{len(jobs)} completions written to {out_file}")
