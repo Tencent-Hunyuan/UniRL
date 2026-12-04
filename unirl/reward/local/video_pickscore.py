@@ -3,17 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, List
+from typing import List
 
-import torch
-
+from unirl.types.primitives import Image as ImagePrimitive
+from unirl.types.primitives import Images, Video
 from unirl.types.reward import RewardRequest
-from unirl.utils.media import tensor_frame_to_pil
 
 from .pickscore import PickScoreRewardScorer, PickScoreSpec
-
-if TYPE_CHECKING:
-    from PIL import Image
 
 
 class VideoPickScoreScorer(PickScoreRewardScorer):
@@ -34,50 +30,27 @@ class VideoPickScoreScorer(PickScoreRewardScorer):
         return True
 
     @staticmethod
-    def _extract_frame(video: torch.Tensor, which: str) -> "Image.Image":
-        """Extract one frame of a channel-first video tensor."""
-        if not isinstance(video, torch.Tensor):
-            raise TypeError(f"Expected torch.Tensor, got {type(video).__name__}")
-        v = video
-        if v.dim() == 5:
-            v = v.squeeze(0)
-        if v.dim() == 4:
-            c = int(v.shape[0])
-            if c not in (1, 3, 4):
-                raise ValueError(
-                    f"Expected channel-first (C, T, H, W) with C in (1, 3, 4); "
-                    f"got shape {tuple(v.shape)}. Verify that the upstream "
-                    f"engine.decode_latents returns channel-first video tensors."
-                )
-            t = int(v.shape[1])
-            frame = v[:, (t // 2) if which == "middle" else 0, :, :]
-        elif v.dim() == 3:
-            c = int(v.shape[0])
-            if c not in (1, 3, 4):
-                raise ValueError(f"Expected channel-first (C, H, W) with C in (1, 3, 4); got shape {tuple(v.shape)}.")
-            frame = v
-        else:
-            raise ValueError(f"Unexpected video tensor shape: {tuple(video.shape)}")
-
-        frame = frame.detach().cpu()
-        if not frame.is_floating_point():
-            frame = frame.float() / 255.0
-        elif frame.numel() > 0 and frame.max() > 1.0:
-            frame = (frame / 255.0).clamp(0.0, 1.0)
-        else:
-            frame = frame.clamp(0.0, 1.0)
-
-        return tensor_frame_to_pil(frame)
+    def _select_frame_tensor(video: Video, which: str) -> ImagePrimitive:
+        """Select one ``[C, H, W]`` frame from a ``[T, C, H, W]`` video without CPU/PIL round-trips."""
+        frames = video.frames
+        if frames is None or frames.ndim != 4:
+            raise ValueError(
+                "VideoPickScoreScorer expected per-sample frames [T, C, H, W], got "
+                f"{None if frames is None else tuple(frames.shape)}."
+            )
+        channels = int(frames.shape[1])
+        if channels not in (1, 3, 4):
+            raise ValueError(f"Expected [T, C, H, W] with C in (1, 3, 4); got shape {tuple(frames.shape)}.")
+        idx = (int(frames.shape[0]) // 2) if which == "middle" else 0
+        return ImagePrimitive(pixels=frames[idx])
 
     def _compute_model_rewards(self, request: RewardRequest) -> List[float]:
         if request.is_video:
-            from torchvision.transforms.functional import to_tensor
-
-            from unirl.types.primitives import Images
-
-            pil_frames = [self._extract_frame(v, self.frame_selection) for v in request.videos]
-            frame_pixels = torch.stack([to_tensor(f) for f in pil_frames])
-            request = replace(request, generated={"image": Images.from_dense(frame_pixels)})
+            videos = request.generated["video"].to_list()
+            if not videos:
+                return []
+            selected = [self._select_frame_tensor(v, self.frame_selection) for v in videos]
+            request = replace(request, generated={"image": Images.from_list(selected)})
         return super()._compute_model_rewards(request)
 
 

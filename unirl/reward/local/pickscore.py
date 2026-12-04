@@ -11,19 +11,16 @@ from unirl.reward.base import PromptRewardComponentSpec
 from unirl.reward.local.device import resolve_device
 from unirl.types.reward import RewardRequest
 
+from ._batch import (
+    build_clip_image_transform,
+    encode_clip_images,
+    encode_clip_unique_prompts,
+    preprocess_images_batched,
+)
+from ._batch import (
+    extract_feature_tensor as _extract_tensor,
+)
 from .base import LocalRewardBackend
-
-
-def _extract_tensor(output):
-    if isinstance(output, torch.Tensor):
-        return output
-    if hasattr(output, "pooler_output") and output.pooler_output is not None:
-        return output.pooler_output
-    if hasattr(output, "last_hidden_state") and output.last_hidden_state is not None:
-        return output.last_hidden_state[:, 0]
-    if isinstance(output, (tuple, list)):
-        return output[0]
-    raise TypeError(f"Unexpected output format: {type(output)}")
 
 
 class PickScoreRewardScorer(LocalRewardBackend):
@@ -41,6 +38,7 @@ class PickScoreRewardScorer(LocalRewardBackend):
         )
 
     def _load_model(self) -> None:
+        import torchvision.transforms as T
         from transformers import CLIPModel, CLIPProcessor
 
         processor_path = self.model_kwargs["processor_id"]
@@ -48,69 +46,31 @@ class PickScoreRewardScorer(LocalRewardBackend):
 
         self.processor = CLIPProcessor.from_pretrained(processor_path)
         self.model = CLIPModel.from_pretrained(model_path).eval().to(device=self.device, dtype=torch.float32)
-
-        import torch.nn as nn
-        import torchvision.transforms as T
-
-        def _get_size(size):
-            if isinstance(size, int):
-                return (size, size)
-            if "height" in size and "width" in size:
-                return (size["height"], size["width"])
-            if "shortest_edge" in size:
-                return size["shortest_edge"]
-            raise ValueError(f"Invalid size: {size}")
-
-        ip = self.processor.image_processor
-        ip_cfg = ip.to_dict()
-        resize = (
-            T.Resize(_get_size(ip_cfg.get("size")), interpolation=T.InterpolationMode.BICUBIC, antialias=True)
-            if ip_cfg.get("do_resize")
-            else nn.Identity()
+        self._clip_tform = build_clip_image_transform(
+            self.processor.image_processor,
+            interpolation=T.InterpolationMode.BICUBIC,
         )
-        crop = T.CenterCrop(_get_size(ip_cfg.get("crop_size"))) if ip_cfg.get("do_center_crop") else nn.Identity()
-        normalise = T.Normalize(mean=ip.image_mean, std=ip.image_std) if ip_cfg.get("do_normalize") else nn.Identity()
-        self._clip_tform = T.Compose([resize, crop, normalise])
 
     def _compute_model_rewards(self, request: RewardRequest) -> List[float]:
-        images = request.images
+        images_prim = request.generated.get("image")
+        if images_prim is None:
+            raise ValueError("PickScoreRewardScorer requires generated images in RewardRequest.generated['image'].")
         prompts = self.prompts(request)
-        all_rewards: List[float] = []
+        if len(images_prim) != len(prompts):
+            raise ValueError(
+                f"PickScoreRewardScorer expected equal image/prompt counts, "
+                f"got images={len(images_prim)} prompts={len(prompts)}."
+            )
+        if not prompts:
+            return []
 
         with torch.no_grad():
-            scale = self.model.logit_scale.exp() / 26.0
-            for i in range(0, len(images), self.batch_size):
-                batch_images = images[i : i + self.batch_size]
-                batch_prompts = prompts[i : i + self.batch_size]
-
-                image_inputs = self.processor(
-                    images=batch_images,
-                    padding=True,
-                    truncation=True,
-                    max_length=77,
-                    return_tensors="pt",
-                )
-                image_inputs = {k: v.to(device=self.device) for k, v in image_inputs.items()}
-
-                text_inputs = self.processor(
-                    text=batch_prompts,
-                    padding=True,
-                    truncation=True,
-                    max_length=77,
-                    return_tensors="pt",
-                )
-                text_inputs = {k: v.to(device=self.device) for k, v in text_inputs.items()}
-
-                image_embs = _extract_tensor(self.model.get_image_features(**image_inputs))
-                image_embs = image_embs / image_embs.norm(p=2, dim=-1, keepdim=True)
-
-                text_embs = _extract_tensor(self.model.get_text_features(**text_inputs))
-                text_embs = text_embs / text_embs.norm(p=2, dim=-1, keepdim=True)
-
-                scores = scale * (text_embs * image_embs).sum(dim=-1)
-                all_rewards.extend(scores.cpu().tolist())
-
-        return all_rewards
+            scale = self.model.logit_scale.exp().float() / 26.0
+            pixel_values = preprocess_images_batched(images_prim, self._clip_tform, self.device, self.batch_size)
+            image_embs = encode_clip_images(self.model, pixel_values, self.batch_size)
+            text_embs = encode_clip_unique_prompts(self.model, self.processor, prompts, self.batch_size, self.device)
+            scores = scale * (text_embs * image_embs).sum(dim=-1)
+        return scores.cpu().tolist()
 
     def compute_rewards_differentiable(
         self,
@@ -127,30 +87,19 @@ class PickScoreRewardScorer(LocalRewardBackend):
         images_tensor = images_tensor.to(device=self.device, dtype=torch.float32)
         pixel_values = self._clip_tform(images_tensor)
 
-        scores: List[torch.Tensor] = []
         with torch.no_grad():
-            scale = self.model.logit_scale.exp() / 26.0
+            scale = self.model.logit_scale.exp().float() / 26.0
+            all_text_embs = encode_clip_unique_prompts(
+                self.model, self.processor, prompts, self.batch_size, self.device
+            )
+
+        scores: List[torch.Tensor] = []
         for i in range(0, len(prompts), self.batch_size):
             px = pixel_values[i : i + self.batch_size]
-            batch_prompts = prompts[i : i + self.batch_size]
-
-            text_inputs = self.processor(
-                text=batch_prompts,
-                padding=True,
-                truncation=True,
-                max_length=77,
-                return_tensors="pt",
-            )
-            text_inputs = {k: v.to(device=self.device) for k, v in text_inputs.items()}
-
+            text_embs = all_text_embs[i : i + self.batch_size]
             image_embs = _extract_tensor(self.model.get_image_features(pixel_values=px))
             image_embs = image_embs / image_embs.norm(p=2, dim=-1, keepdim=True)
-            with torch.no_grad():
-                text_embs = _extract_tensor(self.model.get_text_features(**text_inputs))
-                text_embs = text_embs / text_embs.norm(p=2, dim=-1, keepdim=True)
-
-            batch_scores = scale * (text_embs * image_embs).sum(dim=-1)
-            scores.append(batch_scores)
+            scores.append(scale * (text_embs * image_embs).sum(dim=-1))
 
         return torch.cat(scores, dim=0)
 

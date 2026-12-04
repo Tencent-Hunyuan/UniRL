@@ -11,6 +11,12 @@ from unirl.reward.base import PromptRewardComponentSpec
 from unirl.reward.local.device import resolve_device
 from unirl.types.reward import RewardRequest
 
+from ._batch import (
+    build_clip_image_transform,
+    encode_clip_images,
+    encode_clip_unique_prompts,
+    preprocess_images_batched,
+)
 from .base import LocalRewardBackend
 
 
@@ -28,67 +34,34 @@ class ClipRewardScorer(LocalRewardBackend):
         )
 
     def _load_model(self) -> None:
-        import torch.nn as nn
-        import torchvision.transforms as T
         from transformers import CLIPModel, CLIPProcessor
 
         model_id = self.model_kwargs["model_id"]
         self.model = CLIPModel.from_pretrained(model_id).to(self.device)
         self.processor = CLIPProcessor.from_pretrained(model_id)
-
-        def _get_size(size):
-            if isinstance(size, int):
-                return (size, size)
-            if "height" in size and "width" in size:
-                return (size["height"], size["width"])
-            if "shortest_edge" in size:
-                return size["shortest_edge"]
-            raise ValueError(f"Invalid size: {size}")
-
-        config = self.processor.image_processor.to_dict()
-        resize = T.Resize(_get_size(config.get("size"))) if config.get("do_resize") else nn.Identity()
-        crop = T.CenterCrop(_get_size(config.get("crop_size"))) if config.get("do_center_crop") else nn.Identity()
-        normalise = (
-            T.Normalize(
-                mean=self.processor.image_processor.image_mean,
-                std=self.processor.image_processor.image_std,
-            )
-            if config.get("do_normalize")
-            else nn.Identity()
-        )
-        self._clip_tform = T.Compose([resize, crop, normalise])
-
+        self._clip_tform = build_clip_image_transform(self.processor.image_processor)
         self.model.eval()
 
     def _compute_model_rewards(self, request: RewardRequest) -> List[float]:
-        import numpy as np
-
-        images = request.images
+        images_prim = request.generated.get("image")
+        if images_prim is None:
+            raise ValueError("ClipRewardScorer requires generated images in RewardRequest.generated['image'].")
         prompts = self.prompts(request)
-        all_rewards: List[float] = []
+        if len(images_prim) != len(prompts):
+            raise ValueError(
+                f"ClipRewardScorer expected equal image/prompt counts, "
+                f"got images={len(images_prim)} prompts={len(prompts)}."
+            )
+        if not prompts:
+            return []
 
-        for i in range(0, len(images), self.batch_size):
-            batch_images = images[i : i + self.batch_size]
-            batch_prompts = prompts[i : i + self.batch_size]
-
-            img_arrays = np.array([np.array(img) for img in batch_images])
-            pixels = img_arrays.transpose(0, 3, 1, 2)
-            pixels = torch.tensor(pixels, dtype=torch.uint8).float() / 255.0
-            pixels = self._clip_tform(pixels).to(self.device, dtype=pixels.dtype)
-
-            texts = self.processor(
-                text=batch_prompts,
-                padding="max_length",
-                truncation=True,
-                return_tensors="pt",
-            ).to(self.device)
-
-            with torch.no_grad():
-                outputs = self.model(pixel_values=pixels, **texts)
-                scores = outputs.logits_per_image.diagonal() / 30
-                all_rewards.extend(scores.cpu().tolist())
-
-        return all_rewards
+        with torch.no_grad():
+            pixel_values = preprocess_images_batched(images_prim, self._clip_tform, self.device, self.batch_size)
+            image_embs = encode_clip_images(self.model, pixel_values, self.batch_size)
+            text_embs = encode_clip_unique_prompts(self.model, self.processor, prompts, self.batch_size, self.device)
+            scale = self.model.logit_scale.exp().float() / 30.0
+            scores = scale * (image_embs * text_embs).sum(dim=-1)
+        return scores.cpu().tolist()
 
 
 @dataclass

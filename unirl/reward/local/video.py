@@ -8,9 +8,10 @@ from dataclasses import dataclass
 from typing import List
 
 import torch
-from PIL import Image
 
 from unirl.reward.base import PromptRewardComponentSpec, RewardBackend
+from unirl.types.primitives import Image as ImagePrimitive
+from unirl.types.primitives import Images, Texts, Video
 from unirl.types.reward import RewardRequest, RewardResponse
 
 from .registry import (
@@ -51,49 +52,80 @@ class VideoRewardScorer(RewardBackend):
             return self.frame_scorer.compute_rewards(request)
 
         start = time.time()
-        videos = request.videos
+        videos_prim = request.generated.get("video")
+        videos = [] if videos_prim is None else videos_prim.to_list()
+        if not videos:
+            return RewardResponse(
+                rewards=[],
+                component_rewards={"alignment": [], "temporal": []},
+                successes=[],
+                errors=[],
+                compute_time=time.time() - start,
+            )
 
         try:
-            from torchvision.transforms.functional import to_tensor
+            all_frames: List[ImagePrimitive] = []
+            frame_counts: List[int] = []
+            temporal_scores_t: List[torch.Tensor] = []
+            for video in videos:
+                sampled = self._sample_frame_tensors(video)
+                all_frames.extend(ImagePrimitive(pixels=sampled[j]) for j in range(int(sampled.shape[0])))
+                frame_counts.append(int(sampled.shape[0]))
+                temporal_scores_t.append(self._compute_temporal_consistency_tensor(video))
 
-            from unirl.types.primitives import Images, Texts
-
-            rewards = []
-            component_rewards = {
-                "alignment": [],
-                "temporal": [],
-            }
-
-            for index, video in enumerate(videos):
-                frames = self._sample_frames(video)
-                frame_pixels = torch.stack([to_tensor(f) for f in frames])
-                original = (
-                    None
-                    if request.original_prompt is None
-                    else Texts(texts=[request.original_prompt.texts[index]] * len(frames))
+            original = (
+                None
+                if request.original_prompt is None
+                else Texts(
+                    texts=[
+                        prompt
+                        for prompt, count in zip(request.original_prompt.texts, frame_counts)
+                        for _ in range(count)
+                    ]
                 )
-                generation = (
-                    None
-                    if request.generation_prompt is None
-                    else Texts(texts=[request.generation_prompt.texts[index]] * len(frames))
+            )
+            generation = (
+                None
+                if request.generation_prompt is None
+                else Texts(
+                    texts=[
+                        prompt
+                        for prompt, count in zip(request.generation_prompt.texts, frame_counts)
+                        for _ in range(count)
+                    ]
                 )
-                frame_request = RewardRequest(
-                    generated={"image": Images.from_dense(frame_pixels)},
-                    original_prompt=original,
-                    generation_prompt=generation,
-                )
-                frame_response = self.frame_scorer.compute_rewards(frame_request)
-                alignment_reward = sum(frame_response.rewards) / len(frame_response.rewards)
-                temporal_reward = self._compute_temporal_consistency(video)
-                total_reward = self.alignment_weight * alignment_reward + self.temporal_weight * temporal_reward
+            )
+            metadata = (
+                None
+                if request.metadata is None
+                else [meta for meta, count in zip(request.metadata, frame_counts) for _ in range(count)]
+            )
+            frame_request = RewardRequest(
+                generated={"image": Images.from_list(all_frames)},
+                original_prompt=original,
+                generation_prompt=generation,
+                metadata=metadata,
+            )
+            frame_response = self.frame_scorer.compute_rewards(frame_request)
+            if frame_response.successes and not all(frame_response.successes):
+                err = next((e for e in frame_response.errors if e), "frame scorer failed")
+                raise RuntimeError(f"VideoRewardScorer inner scorer failed: {err}")
 
-                rewards.append(total_reward)
-                component_rewards["alignment"].append(alignment_reward)
-                component_rewards["temporal"].append(temporal_reward)
+            target_dev = temporal_scores_t[0].device
+            temporal_rewards = torch.stack([t.to(device=target_dev) for t in temporal_scores_t]).cpu().tolist()
+            rewards: List[float] = []
+            alignment_rewards: List[float] = []
+            offset = 0
+            for count, temporal_reward in zip(frame_counts, temporal_rewards):
+                video_frame_rewards = frame_response.rewards[offset : offset + count]
+                offset += count
+                alignment_reward = sum(video_frame_rewards) / len(video_frame_rewards)
+                alignment_rewards.append(alignment_reward)
+                rewards.append(self.alignment_weight * alignment_reward + self.temporal_weight * temporal_reward)
 
             return RewardResponse(
                 rewards=rewards,
-                component_rewards=component_rewards,
+                component_rewards={"alignment": alignment_rewards, "temporal": temporal_rewards},
                 successes=[True] * len(rewards),
                 errors=[None] * len(rewards),
                 compute_time=time.time() - start,
@@ -106,36 +138,33 @@ class VideoRewardScorer(RewardBackend):
                 compute_time=time.time() - start,
             )
 
-    def _sample_frames(self, video: torch.Tensor) -> List[Image.Image]:
-        from torchvision.transforms.functional import to_pil_image
+    def _sample_frame_tensors(self, video: Video) -> torch.Tensor:
+        """Sample ``self.sample_frames`` ``[K, C, H, W]`` frames normalized to ``[0, 1]`` without CPU/PIL sync."""
+        frames = video.frames
+        if frames is None or frames.ndim != 4:
+            raise ValueError(
+                f"VideoRewardScorer expected [T, C, H, W] frames, got {None if frames is None else tuple(frames.shape)}."
+            )
+        num_frames = int(frames.shape[0])
+        indices = torch.linspace(0, num_frames - 1, self.sample_frames, device=frames.device).long()
+        sampled = frames.index_select(0, indices).detach()
+        if not sampled.is_floating_point():
+            return sampled.float().div_(255.0).clamp_(0.0, 1.0)
+        sampled_f = sampled.float()
+        if frames.numel() > 0:
+            video_max = frames.detach().float().amax()
+            sampled_f = torch.where(video_max > 1.0, sampled_f / 255.0, sampled_f)
+        return sampled_f.clamp(0.0, 1.0)
 
-        if video.dim() == 4:
-            video = video.permute(1, 0, 2, 3)
-        elif video.dim() == 5:
-            video = video.squeeze(0).permute(1, 0, 2, 3)
-
-        num_frames = video.shape[0]
-        indices = torch.linspace(0, num_frames - 1, self.sample_frames).long()
-
-        frames = []
-        for idx in indices:
-            frame = video[idx]
-            if frame.max() <= 1.0:
-                frame = (frame * 255).byte()
-            frames.append(to_pil_image(frame))
-
-        return frames
-
-    def _compute_temporal_consistency(self, video: torch.Tensor) -> float:
-        if video.dim() == 4:
-            video = video.permute(1, 0, 2, 3)
-        elif video.dim() == 5:
-            video = video.squeeze(0).permute(1, 0, 2, 3)
-
-        if len(video) <= 1:
-            return 1.0
-        avg_diff = float((video[:-1].float() - video[1:].float()).abs().mean().item())
-        return max(0.0, 1.0 - avg_diff)
+    @staticmethod
+    def _compute_temporal_consistency_tensor(video: Video) -> torch.Tensor:
+        """Compute scalar temporal consistency on ``video.frames`` without an immediate host sync."""
+        frames = video.frames
+        if int(frames.shape[0]) <= 1:
+            return torch.tensor(1.0, dtype=torch.float32, device=frames.device)
+        frames_f = frames.detach().float()
+        avg_diff = (frames_f[:-1] - frames_f[1:]).abs().mean()
+        return (1.0 - avg_diff).clamp(min=0.0)
 
     def load(self) -> None:
         self.frame_scorer.load()

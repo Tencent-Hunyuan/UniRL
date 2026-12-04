@@ -12,8 +12,10 @@ import torch.nn.functional as F
 
 from unirl.reward.base import PromptRewardComponentSpec
 from unirl.reward.local.device import resolve_device
+from unirl.types.primitives import Video
 from unirl.types.reward import RewardRequest
 
+from ._batch import batch_resample_mono, deduplicate_prompts
 from .base import LocalRewardBackend
 
 _IMAGEBIND_LICENSE_WARNING = (
@@ -86,19 +88,12 @@ class ImageBindRewardScorer(LocalRewardBackend):
 
     def _preprocess_audio_to_melspec(self, audio_list: List[torch.Tensor], src_sample_rate: int) -> torch.Tensor:
         import torchaudio.compliance.kaldi as kaldi
-        import torchaudio.functional as AF
 
+        mono_waveforms = batch_resample_mono(audio_list, src_sample_rate, _IB_AUDIO_SAMPLE_RATE)
         batch_clips = []
         samples_per_clip = _IB_AUDIO_CLIP_DURATION * _IB_AUDIO_SAMPLE_RATE
-        for waveform in audio_list:
-            wf = waveform.detach().float()
-            if wf.ndim == 2:
-                ch_axis = 0 if wf.shape[0] <= wf.shape[1] else 1
-                wf = wf.mean(dim=ch_axis)
-            wf = wf.reshape(1, -1)
-            if src_sample_rate != _IB_AUDIO_SAMPLE_RATE:
-                wf = AF.resample(wf, src_sample_rate, _IB_AUDIO_SAMPLE_RATE)
-
+        for wf_1d in mono_waveforms:
+            wf = wf_1d.unsqueeze(0)
             duration_s = wf.shape[1] / _IB_AUDIO_SAMPLE_RATE
             if duration_s <= _IB_AUDIO_CLIP_DURATION:
                 clip_starts = [0.0] * _IB_AUDIO_CLIPS_PER_SAMPLE
@@ -132,38 +127,49 @@ class ImageBindRewardScorer(LocalRewardBackend):
                 mel = (fbank.unsqueeze(0) - _IB_AUDIO_MEAN) / _IB_AUDIO_STD
                 mel_clips.append(mel)
             batch_clips.append(torch.stack(mel_clips, dim=0))
-        return torch.stack(batch_clips, dim=0).to(self.device)
+        return torch.stack(batch_clips, dim=0).to(device=self.device, non_blocking=True)
 
-    def _preprocess_video(self, video_list: List[torch.Tensor]) -> torch.Tensor:
+    def _preprocess_video(self, video_list: List[Video]) -> torch.Tensor:
         batch_result = []
         num_clips = 5
         frames_per_clip = 2
+        mean = torch.tensor(_IB_VISION_MEAN, dtype=torch.float32, device=self.device).view(1, 3, 1, 1, 1)
+        std = torch.tensor(_IB_VISION_STD, dtype=torch.float32, device=self.device).view(1, 3, 1, 1, 1)
         for video in video_list:
-            video_f = video.float() / 255.0 if video.dtype == torch.uint8 else video.float()
-            mean = torch.tensor(_IB_VISION_MEAN, device=video_f.device).view(3, 1, 1, 1)
-            std = torch.tensor(_IB_VISION_STD, device=video_f.device).view(3, 1, 1, 1)
-            T = video_f.shape[1]
+            frames = video.frames  # [T, C, H, W]
+            T = int(frames.shape[0])
+            clip_indices = torch.stack(
+                [
+                    torch.linspace(
+                        max(0, int((i + 0.5) * T / num_clips) - frames_per_clip // 2),
+                        min(T - 1, int((i + 0.5) * T / num_clips) + frames_per_clip // 2 - 1),
+                        frames_per_clip,
+                        device=frames.device,
+                    ).long()
+                    for i in range(num_clips)
+                ],
+                dim=0,
+            )
+            selected = (
+                frames.index_select(0, clip_indices.reshape(-1)).detach().to(device=self.device, non_blocking=True)
+            )
+            selected = selected.float().div_(255.0) if not selected.is_floating_point() else selected.float()
+            C, H, W = int(selected.shape[1]), int(selected.shape[2]), int(selected.shape[3])
+            clips = selected.reshape(num_clips, frames_per_clip, C, H, W).permute(0, 2, 1, 3, 4).contiguous()
+            if W <= H:
+                new_w, new_h = _IB_VISION_SIZE, int(H / W * _IB_VISION_SIZE)
+            else:
+                new_w, new_h = int(W / H * _IB_VISION_SIZE), _IB_VISION_SIZE
+            clips = F.interpolate(
+                clips.reshape(num_clips * C * frames_per_clip, 1, H, W),
+                size=(new_h, new_w),
+                mode="bilinear",
+                align_corners=False,
+            ).reshape(num_clips, C, frames_per_clip, new_h, new_w)
+            clips = (clips - mean) / std
             all_crops = []
             for i in range(num_clips):
-                center = int((i + 0.5) * T / num_clips)
-                indices = torch.linspace(
-                    max(0, center - frames_per_clip // 2),
-                    min(T - 1, center + frames_per_clip // 2 - 1),
-                    frames_per_clip,
-                ).long()
-                clip = video_f[:, indices]
-                C, Tc, H, W = clip.shape
-                if W <= H:
-                    new_w, new_h = _IB_VISION_SIZE, int(H / W * _IB_VISION_SIZE)
-                else:
-                    new_w, new_h = int(W / H * _IB_VISION_SIZE), _IB_VISION_SIZE
-                clip = F.interpolate(
-                    clip.reshape(C * Tc, 1, H, W),
-                    size=(new_h, new_w),
-                    mode="bilinear",
-                    align_corners=False,
-                ).reshape(C, Tc, new_h, new_w)
-                clip = (clip - mean) / std
+                clip = clips[i]
                 if new_h > new_w:
                     for y in (0, (new_h - _IB_VISION_SIZE) // 2, new_h - _IB_VISION_SIZE):
                         all_crops.append(clip[:, :, y : y + _IB_VISION_SIZE, :])
@@ -171,14 +177,15 @@ class ImageBindRewardScorer(LocalRewardBackend):
                     for x in (0, (new_w - _IB_VISION_SIZE) // 2, new_w - _IB_VISION_SIZE):
                         all_crops.append(clip[:, :, :, x : x + _IB_VISION_SIZE])
             batch_result.append(torch.stack(all_crops, dim=0))
-        return torch.stack(batch_result, dim=0).to(self.device)
+        return torch.stack(batch_result, dim=0)
 
     def _compute_model_rewards(self, request: RewardRequest) -> List[float]:
         from imagebind.data import load_and_transform_text
         from imagebind.models.imagebind_model import ModalityType
 
         audio = request.audio
-        videos = request.videos
+        videos_prim = request.generated.get("video")
+        videos = None if videos_prim is None else videos_prim.to_list()
         prompts = self.prompts(request)
 
         need_text = self._mode in ("text_audio", "text_video", "all")
@@ -190,35 +197,58 @@ class ImageBindRewardScorer(LocalRewardBackend):
         if need_video and videos is None:
             raise ValueError("ImageBindRewardScorer: mode needs video but request.generated['video'] is None.")
 
+        if need_audio and need_video and len(audio) != len(videos):
+            raise ValueError(
+                f"ImageBindRewardScorer expected equal audio/video counts, got audio={len(audio)} video={len(videos)}."
+            )
+        n = len(audio) if need_audio else len(videos)
+        if n == 0:
+            return []
+        if need_text and len(prompts) != n:
+            raise ValueError(f"ImageBindRewardScorer expected {n} prompts for mode={self._mode!r}, got {len(prompts)}.")
+
         src_rate = int(request.audio_sample_rate) if request.audio_sample_rate is not None else _IB_AUDIO_SAMPLE_RATE
 
-        inputs: Dict[str, torch.Tensor] = {}
-        if need_text:
-            inputs[ModalityType.TEXT] = load_and_transform_text(prompts, self.device)
-        if need_audio:
-            inputs[ModalityType.AUDIO] = self._preprocess_audio_to_melspec(audio, src_rate)
-        if need_video:
-            inputs[ModalityType.VISION] = self._preprocess_video(videos)
+        def cos(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+            return (F.normalize(a.float(), dim=-1) * F.normalize(b.float(), dim=-1)).sum(dim=-1)
 
         with torch.no_grad():
-            embeddings = self.model(inputs)
+            text_embs_all: Optional[torch.Tensor] = None
+            if need_text:
+                unique_prompts, inverse = deduplicate_prompts(prompts)
+                text_parts: List[torch.Tensor] = []
+                for i in range(0, len(unique_prompts), self.batch_size):
+                    toks = load_and_transform_text(unique_prompts[i : i + self.batch_size], self.device)
+                    text_parts.append(self.model({ModalityType.TEXT: toks})[ModalityType.TEXT].float())
+                unique_text_embs = torch.cat(text_parts, dim=0)
+                idx = torch.tensor(inverse, dtype=torch.long, device=unique_text_embs.device)
+                text_embs_all = unique_text_embs.index_select(0, idx)
 
-        def cos(a, b):
-            return (F.normalize(a, dim=-1) * F.normalize(b, dim=-1)).sum(dim=-1)
+            reward_parts: List[torch.Tensor] = []
+            for start in range(0, n, self.batch_size):
+                end = min(start + self.batch_size, n)
+                inputs: Dict[str, torch.Tensor] = {}
+                if need_audio:
+                    inputs[ModalityType.AUDIO] = self._preprocess_audio_to_melspec(audio[start:end], src_rate)
+                if need_video:
+                    inputs[ModalityType.VISION] = self._preprocess_video(videos[start:end])
+                embeddings = self.model(inputs)
 
-        if self._mode == "audio_video":
-            rewards = cos(embeddings[ModalityType.AUDIO], embeddings[ModalityType.VISION])
-        elif self._mode == "text_audio":
-            rewards = cos(embeddings[ModalityType.TEXT], embeddings[ModalityType.AUDIO])
-        elif self._mode == "text_video":
-            rewards = cos(embeddings[ModalityType.TEXT], embeddings[ModalityType.VISION])
-        else:
-            w = self._weights
-            av = cos(embeddings[ModalityType.AUDIO], embeddings[ModalityType.VISION])
-            ta = cos(embeddings[ModalityType.TEXT], embeddings[ModalityType.AUDIO])
-            tv = cos(embeddings[ModalityType.TEXT], embeddings[ModalityType.VISION])
-            rewards = w["audio_video"] * av + w["text_audio"] * ta + w["text_video"] * tv
-        return rewards.float().cpu().tolist()
+                if self._mode == "audio_video":
+                    chunk_rewards = cos(embeddings[ModalityType.AUDIO], embeddings[ModalityType.VISION])
+                elif self._mode == "text_audio":
+                    chunk_rewards = cos(text_embs_all[start:end], embeddings[ModalityType.AUDIO])
+                elif self._mode == "text_video":
+                    chunk_rewards = cos(text_embs_all[start:end], embeddings[ModalityType.VISION])
+                else:
+                    w = self._weights
+                    av = cos(embeddings[ModalityType.AUDIO], embeddings[ModalityType.VISION])
+                    ta = cos(text_embs_all[start:end], embeddings[ModalityType.AUDIO])
+                    tv = cos(text_embs_all[start:end], embeddings[ModalityType.VISION])
+                    chunk_rewards = w["audio_video"] * av + w["text_audio"] * ta + w["text_video"] * tv
+                reward_parts.append(chunk_rewards)
+
+        return torch.cat(reward_parts, dim=0).float().cpu().tolist()
 
 
 @dataclass

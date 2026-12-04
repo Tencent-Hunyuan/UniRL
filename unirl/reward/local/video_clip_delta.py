@@ -3,23 +3,20 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, List
+from typing import List
 
 import torch
 
+from unirl.types.primitives import Image as ImagePrimitive
+from unirl.types.primitives import Images, Video
 from unirl.types.reward import RewardRequest
-from unirl.utils.media import tensor_frame_to_pil
 
-from .pickscore import PickScoreRewardScorer, PickScoreSpec, _extract_tensor
-
-if TYPE_CHECKING:
-    from PIL import Image
-
-    from unirl.types.primitives import Video
+from ._batch import encode_clip_images, encode_clip_unique_prompts, preprocess_images_batched
+from .pickscore import PickScoreRewardScorer, PickScoreSpec
 
 
 class VideoCLIPDeltaScorer(PickScoreRewardScorer):
-    """PickScore-to-target minus CLIP-similarity-to-source, on the first frame."""
+    """PickScore-to-target minus CLIP-similarity-to-source across sampled video frames."""
 
     canonical_model_name = "videoclipdelta"
     input_kind = "video"
@@ -34,8 +31,8 @@ class VideoCLIPDeltaScorer(PickScoreRewardScorer):
         return True
 
     @staticmethod
-    def _sample_frames_pil(video: "Video", k: int) -> list["Image.Image"]:
-        """K evenly-spaced frames of a per-sample ``Video`` (frames ``[T, C, H, W]``)."""
+    def _sample_frames(video: Video, k: int) -> List[ImagePrimitive]:
+        """Slice K evenly-spaced ``[C, H, W]`` frames from a ``[T, C, H, W]`` video without CPU/PIL copies."""
         frames = video.frames
         if frames is None or frames.ndim != 4:
             raise ValueError(
@@ -44,23 +41,7 @@ class VideoCLIPDeltaScorer(PickScoreRewardScorer):
             )
         total = int(frames.shape[0])
         idx = torch.linspace(0, total - 1, steps=k).round().long().clamp_(0, total - 1).tolist()
-        pils: list["Image.Image"] = []
-        for j in idx:
-            frame = frames[j].detach().cpu()
-            if not frame.is_floating_point():
-                frame = frame.float() / 255.0
-            elif frame.numel() > 0 and frame.max() > 1.0:
-                frame = (frame / 255.0).clamp(0.0, 1.0)
-            else:
-                frame = frame.clamp(0.0, 1.0)
-            pils.append(tensor_frame_to_pil(frame))
-        return pils
-
-    def _embed_images(self, pil_images: List["Image.Image"]) -> torch.Tensor:
-        inputs = self.processor(images=pil_images, padding=True, truncation=True, max_length=77, return_tensors="pt")
-        inputs = {k: v.to(device=self.device) for k, v in inputs.items()}
-        emb = _extract_tensor(self.model.get_image_features(**inputs))
-        return emb / emb.norm(p=2, dim=-1, keepdim=True)
+        return [ImagePrimitive(pixels=frames[j]) for j in idx]
 
     def _compute_model_rewards(self, request: RewardRequest) -> List[float]:
         edited = request.generated.get("video")
@@ -84,36 +65,33 @@ class VideoCLIPDeltaScorer(PickScoreRewardScorer):
                 f"VideoCLIPDeltaScorer: misaligned counts edited={n}, source={len(source_videos)}, "
                 f"prompts={len(prompts)}."
             )
+        if n == 0:
+            return []
 
         k = self.num_score_frames
-        edited_frames = [f for v in edited_videos for f in self._sample_frames_pil(v, k)]
-        source_frames = [f for v in source_videos for f in self._sample_frames_pil(v, k)]
+        edited_frames = [f for v in edited_videos for f in self._sample_frames(v, k)]
+        source_frames = [f for v in source_videos for f in self._sample_frames(v, k)]
 
-        rewards: List[float] = []
         with torch.no_grad():
-            scale = self.model.logit_scale.exp() / 26.0
-            for v_lo in range(0, n, self.batch_size):
-                v_hi = min(v_lo + self.batch_size, n)
-                nb = v_hi - v_lo
-                e = edited_frames[v_lo * k : v_hi * k]
-                s = source_frames[v_lo * k : v_hi * k]
-                p = prompts[v_lo:v_hi]
+            scale = self.model.logit_scale.exp().float() / 26.0
+            edited_px = preprocess_images_batched(
+                Images.from_list(edited_frames), self._clip_tform, self.device, self.batch_size
+            )
+            source_px = preprocess_images_batched(
+                Images.from_list(source_frames), self._clip_tform, self.device, self.batch_size
+            )
+            edited_emb = encode_clip_images(self.model, edited_px, self.batch_size)
+            source_emb = encode_clip_images(self.model, source_px, self.batch_size)
+            text_emb = encode_clip_unique_prompts(
+                self.model, self.processor, prompts, self.batch_size, self.device
+            ).repeat_interleave(k, dim=0)
 
-                edited_emb = self._embed_images(e)
-                source_emb = self._embed_images(s)
-                text_inputs = self.processor(text=p, padding=True, truncation=True, max_length=77, return_tensors="pt")
-                text_inputs = {key: val.to(device=self.device) for key, val in text_inputs.items()}
-                text_emb = _extract_tensor(self.model.get_text_features(**text_inputs))
-                text_emb = (text_emb / text_emb.norm(p=2, dim=-1, keepdim=True)).repeat_interleave(k, dim=0)
-
-                text_cos = (text_emb * edited_emb).sum(dim=-1)
-                source_cos = (edited_emb * source_emb).sum(dim=-1).clamp(min=self.source_sim_floor)
-                text_align = (scale * text_cos).view(nb, k).mean(dim=1)
-                source_sim = (scale * source_cos).view(nb, k).mean(dim=1)
-
-                reward = text_align - self.lambda_source * source_sim
-                rewards.extend(reward.float().cpu().tolist())
-        return rewards
+            text_cos = (text_emb * edited_emb).sum(dim=-1)
+            source_cos = (edited_emb * source_emb).sum(dim=-1).clamp(min=self.source_sim_floor)
+            text_align = (scale * text_cos).view(n, k).mean(dim=1)
+            source_sim = (scale * source_cos).view(n, k).mean(dim=1)
+            rewards = text_align - self.lambda_source * source_sim
+        return rewards.float().cpu().tolist()
 
 
 @dataclass

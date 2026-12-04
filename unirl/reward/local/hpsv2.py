@@ -6,12 +6,13 @@ from dataclasses import dataclass
 from typing import List
 
 import torch
-from PIL import Image
+import torchvision.transforms as T
 
 from unirl.reward.base import PromptRewardComponentSpec
 from unirl.reward.local.device import resolve_device
 from unirl.types.reward import RewardRequest
 
+from ._batch import _TensorNormalize, deduplicate_prompts, preprocess_images_batched
 from .base import LocalRewardBackend
 
 
@@ -61,45 +62,57 @@ class HPSv2RewardScorer(LocalRewardBackend):
         checkpoint = torch.load(checkpoint_path, map_location=self.device)
         model.load_state_dict(checkpoint["state_dict"])
         self._hpsv2_tokenizer = get_tokenizer("ViT-H-14")
-        self._hpsv2_preprocess_val = preprocess_val
+        self._hpsv2_tensor_tform = T.Compose(
+            [
+                _TensorNormalize(t.mean, t.std) if isinstance(t, T.Normalize) else t
+                for t in preprocess_val.transforms
+                if isinstance(t, (T.Resize, T.CenterCrop, T.Normalize))
+            ]
+        )
         self.model = model.to(self.device)
         self.model.eval()
 
     def _compute_model_rewards(self, request: RewardRequest) -> List[float]:
-        images = request.images
+        images_prim = request.generated.get("image")
+        if images_prim is None:
+            raise ValueError("HPSv2RewardScorer requires generated images in RewardRequest.generated['image'].")
         prompts = self.prompts(request)
-        all_rewards: List[float] = []
+        if len(images_prim) != len(prompts):
+            raise ValueError(
+                f"HPSv2RewardScorer expected equal image/prompt counts, "
+                f"got images={len(images_prim)} prompts={len(prompts)}."
+            )
+        if not prompts:
+            return []
 
-        for i in range(0, len(images), self.batch_size):
-            batch_images = images[i : i + self.batch_size]
-            batch_prompts = prompts[i : i + self.batch_size]
+        unique_prompts, inverse = deduplicate_prompts(prompts)
+        use_cuda_amp = torch.device(self.device).type == "cuda"
 
-            for j, (img, prompt) in enumerate(zip(batch_images, batch_prompts)):
-                try:
-                    if isinstance(img, Image.Image):
-                        img_pil = img.convert("RGB")
-                    else:
-                        img_pil = Image.fromarray(img).convert("RGB")
-
-                    image_input = (
-                        self._hpsv2_preprocess_val(img_pil).unsqueeze(0).to(device=self.device, non_blocking=True)
+        with torch.no_grad():
+            pixel_values = preprocess_images_batched(
+                images_prim, self._hpsv2_tensor_tform, self.device, self.batch_size
+            )
+            image_parts: List[torch.Tensor] = []
+            text_parts: List[torch.Tensor] = []
+            with torch.amp.autocast("cuda", enabled=use_cuda_amp):
+                for i in range(0, int(pixel_values.shape[0]), self.batch_size):
+                    img_chunk = pixel_values[i : i + self.batch_size]
+                    outputs = self.model(image=img_chunk, text=None)
+                    image_parts.append(outputs["image_features"].float())
+                for i in range(0, len(unique_prompts), self.batch_size):
+                    text_input = self._hpsv2_tokenizer(unique_prompts[i : i + self.batch_size]).to(
+                        device=self.device, non_blocking=True
                     )
-                    text_input = self._hpsv2_tokenizer([prompt]).to(device=self.device, non_blocking=True)
+                    outputs = self.model(image=None, text=text_input)
+                    text_parts.append(outputs["text_features"].float())
 
-                    with torch.no_grad():
-                        with torch.amp.autocast("cuda"):
-                            outputs = self.model(image_input, text_input)
-                            image_features = outputs["image_features"]
-                            text_features = outputs["text_features"]
-                            logits_per_image = image_features @ text_features.T
-                            hps_score = torch.diagonal(logits_per_image)
+            image_features = torch.cat(image_parts, dim=0)
+            unique_text_features = torch.cat(text_parts, dim=0)
+            idx = torch.tensor(inverse, dtype=torch.long, device=unique_text_features.device)
+            text_features = unique_text_features.index_select(0, idx)
+            scores = (image_features * text_features).sum(dim=-1)
 
-                    all_rewards.append(float(hps_score.item()))
-                except Exception as exc:
-                    sample_idx = i + j
-                    raise RuntimeError(f"HPSv2 reward scoring failed for sample {sample_idx}.") from exc
-
-        return all_rewards
+        return scores.cpu().tolist()
 
 
 @dataclass

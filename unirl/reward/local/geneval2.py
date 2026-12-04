@@ -6,9 +6,10 @@ import json
 import math
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
+import torch.nn.functional as F
 from PIL import Image
 
 from unirl.reward.base import PromptRewardComponentSpec
@@ -66,14 +67,17 @@ class GenEval2RewardScorer(LocalRewardBackend):
             batch_size=config.batch_size,
             prompt_source=config.prompt_source,
         )
+        self._answer_token_cache: Dict[Tuple[str, str], List[int]] = {}
 
     def _load_model(self) -> None:
         from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
         self.processor = AutoProcessor.from_pretrained(self._model_name_or_path)
+        self.processor.tokenizer.padding_side = "right"
         self.model = Qwen3VLForConditionalGeneration.from_pretrained(self._model_name_or_path, torch_dtype="auto")
         self.model.to(self.device)
         self.model.eval()
+        self._answer_token_cache.clear()
 
         self._prompt_to_vqa: Optional[Dict[str, List[Any]]] = None
         if self._data_path:
@@ -99,55 +103,26 @@ class GenEval2RewardScorer(LocalRewardBackend):
                                 out[prompt] = vqa
                 self._prompt_to_vqa = out
 
-    def _soft_tifa_score(
-        self,
-        vqa_list: List[List[str]],
-        image: Image.Image,
-    ) -> float:
-        """Compute Soft-TIFA score for one image given its VQA list."""
-        score_list: List[float] = []
-        for vqa in vqa_list:
-            question, answer = vqa[0], vqa[1]
-            token_ids: List[int] = []
-            for form in _answer_surface_forms(question, answer):
-                encoded = self.processor.tokenizer.encode(form)
-                if encoded:
-                    token_ids.append(encoded[0])
-            if not token_ids:
-                continue
+    def _resolve_answer_token_ids(self, question: str, answer: str) -> List[int]:
+        """Resolve and cache first-token IDs for the expected answer surface forms."""
+        key = (question, "" if answer is None else str(answer))
+        cached = self._answer_token_cache.get(key)
+        if cached is not None:
+            return cached
+        token_ids: List[int] = []
+        for form in _answer_surface_forms(question, answer):
+            encoded = self.processor.tokenizer.encode(form)
+            if encoded:
+                token_ids.append(encoded[0])
+        if len(self._answer_token_cache) >= 4096:
+            self._answer_token_cache.clear()
+        self._answer_token_cache[key] = token_ids
+        return token_ids
 
-            messages = [
-                {
-                    "role": "user",
-                    "content": [
-                        {"type": "image", "image": image},
-                        {"type": "text", "text": f"{question} Answer in one word."},
-                    ],
-                }
-            ]
-            inputs = self.processor.apply_chat_template(
-                messages,
-                tokenize=True,
-                add_generation_prompt=True,
-                return_dict=True,
-                return_tensors="pt",
-            ).to(self.device)
-
-            with torch.inference_mode():
-                outputs = self.model.generate(
-                    **inputs,
-                    max_new_tokens=1,
-                    do_sample=False,
-                    output_scores=True,
-                    return_dict_in_generate=True,
-                )
-
-            probs = torch.nn.functional.softmax(outputs.scores[0], dim=-1)
-            score_list.append(float(probs[0, token_ids].sum().item()))
-
+    def _aggregate_atom_scores(self, score_list: List[float]) -> float:
+        """Aggregate per-atom VQA probabilities via geometric or arithmetic mean."""
         if not score_list:
             return 0.0
-
         if self._aggregation == "gm":
             return float(math.exp(sum(math.log(max(x, 1e-300)) for x in score_list) / len(score_list)))
         return sum(score_list) / len(score_list)
@@ -163,24 +138,71 @@ class GenEval2RewardScorer(LocalRewardBackend):
                 f"got images={len(images)} prompts={len(prompts)}"
             )
 
-        rewards: List[float] = []
+        atoms: List[Tuple[int, Image.Image, str, List[int]]] = []
         for i in range(len(prompts)):
             vqa_list = None
-
             if request.metadata and i < len(request.metadata) and request.metadata[i]:
                 vqa_list = request.metadata[i].get("vqa_list")
-
             if vqa_list is None and self._prompt_to_vqa is not None:
                 vqa_list = self._prompt_to_vqa.get(prompts[i])
-
-            if vqa_list is None:
-                rewards.append(0.0)
+            if not vqa_list:
                 continue
+            for vqa in vqa_list:
+                question, answer = vqa[0], vqa[1]
+                token_ids = self._resolve_answer_token_ids(question, answer)
+                if token_ids:
+                    atoms.append((i, images[i], question, token_ids))
 
-            score = self._soft_tifa_score(vqa_list, images[i])
-            rewards.append(score)
+        per_sample_scores: List[List[float]] = [[] for _ in range(len(prompts))]
+        self.processor.tokenizer.padding_side = "right"
+        for start in range(0, len(atoms), self.batch_size):
+            chunk = atoms[start : start + self.batch_size]
+            messages_batch = [
+                [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "image", "image": img},
+                            {"type": "text", "text": f"{question} Answer in one word."},
+                        ],
+                    }
+                ]
+                for _, img, question, _ in chunk
+            ]
+            template_input: Any = messages_batch[0] if len(messages_batch) == 1 else messages_batch
+            template_kwargs: Dict[str, Any] = {
+                "tokenize": True,
+                "add_generation_prompt": True,
+                "return_dict": True,
+                "return_tensors": "pt",
+            }
+            if len(messages_batch) > 1:
+                template_kwargs["padding"] = True
+            inputs = self.processor.apply_chat_template(template_input, **template_kwargs).to(self.device)
 
-        return rewards
+            with torch.inference_mode():
+                hidden = self.model.model(**inputs, use_cache=False).last_hidden_state
+                attention_mask = inputs.get("attention_mask")
+                if attention_mask is not None:
+                    last_idx = attention_mask.sum(dim=1) - 1
+                    last_hidden = hidden[torch.arange(len(chunk), device=hidden.device), last_idx]
+                else:
+                    last_hidden = hidden[:, -1, :]
+                last_logits = self.model.lm_head(last_hidden)
+                probs = F.softmax(last_logits.float(), dim=-1)
+                max_forms = max(len(tids) for _, _, _, tids in chunk)
+                padded_ids = torch.zeros((len(chunk), max_forms), dtype=torch.long)
+                valid_mask = torch.zeros((len(chunk), max_forms), dtype=torch.float32)
+                for row, (_, _, _, tids) in enumerate(chunk):
+                    padded_ids[row, : len(tids)] = torch.tensor(tids, dtype=torch.long)
+                    valid_mask[row, : len(tids)] = 1.0
+                padded_ids = padded_ids.to(device=probs.device, non_blocking=True)
+                valid_mask = valid_mask.to(device=probs.device, non_blocking=True)
+                chunk_scores = (probs.gather(1, padded_ids) * valid_mask).sum(dim=1)
+            for (sample_idx, _, _, _), score in zip(chunk, chunk_scores.cpu().tolist()):
+                per_sample_scores[sample_idx].append(float(score))
+
+        return [self._aggregate_atom_scores(scores) for scores in per_sample_scores]
 
 
 @dataclass
