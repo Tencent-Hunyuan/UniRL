@@ -71,7 +71,7 @@ class MultimodalRLDataSource:
             shuffle=self.shuffle,
             generator=self._shuffle_generator if self.shuffle else None,
             num_workers=0,
-            collate_fn=self._prompt_examples_to_batch,
+            collate_fn=lambda examples: examples,
             drop_last=True,
         )
         self._iter: Iterator = iter(self._dataloader)
@@ -146,13 +146,24 @@ class MultimodalRLDataSource:
                 parts.append(parent)
         return Sample.request(*parts)
 
-    def get_samples(self, batch_size: int) -> Sample:
-        """Get the next batch as an input-only request ``Sample``."""
+    def _next_prompt_examples(self) -> List[Dict[str, Any]]:
+        """Get a batch of prompt records, cycling to the next epoch when exhausted."""
         try:
             return next(self._iter)
         except StopIteration:
             self._iter = iter(self._dataloader)
             return next(self._iter)
+
+    def skip_batches(self, count: int) -> None:
+        """Advance the training loader without materializing historical requests."""
+        if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+            raise ValueError(f"MultimodalRLDataSource.skip_batches: count must be a non-negative int, got {count!r}.")
+        for _ in range(count):
+            self._next_prompt_examples()
+
+    def get_samples(self, batch_size: int) -> Sample:
+        """Get the next batch as an input-only request ``Sample``."""
+        return self._prompt_examples_to_batch(self._next_prompt_examples())
 
     def iter_eval_batches(
         self,
