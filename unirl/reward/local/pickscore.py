@@ -15,7 +15,6 @@ from ._batch import (
     build_clip_image_transform,
     encode_clip_images,
     encode_clip_unique_prompts,
-    preprocess_images_batched,
 )
 from ._batch import (
     extract_feature_tensor as _extract_tensor,
@@ -66,8 +65,7 @@ class PickScoreRewardScorer(LocalRewardBackend):
 
         with torch.no_grad():
             scale = self.model.logit_scale.exp().float() / 26.0
-            pixel_values = preprocess_images_batched(images_prim, self._clip_tform, self.device, self.batch_size)
-            image_embs = encode_clip_images(self.model, pixel_values, self.batch_size)
+            image_embs = encode_clip_images(self.model, images_prim, self._clip_tform, self.device, self.batch_size)
             text_embs = encode_clip_unique_prompts(self.model, self.processor, prompts, self.batch_size, self.device)
             scores = scale * (text_embs * image_embs).sum(dim=-1)
         return scores.cpu().tolist()

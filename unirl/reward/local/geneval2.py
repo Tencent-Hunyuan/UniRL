@@ -154,6 +154,8 @@ class GenEval2RewardScorer(LocalRewardBackend):
                     atoms.append((i, images[i], question, token_ids))
 
         per_sample_scores: List[List[float]] = [[] for _ in range(len(prompts))]
+        chunk_score_tensors: List[torch.Tensor] = []
+        atom_sample_indices: List[int] = []
         self.processor.tokenizer.padding_side = "right"
         for start in range(0, len(atoms), self.batch_size):
             chunk = atoms[start : start + self.batch_size]
@@ -199,7 +201,11 @@ class GenEval2RewardScorer(LocalRewardBackend):
                 padded_ids = padded_ids.to(device=probs.device, non_blocking=True)
                 valid_mask = valid_mask.to(device=probs.device, non_blocking=True)
                 chunk_scores = (probs.gather(1, padded_ids) * valid_mask).sum(dim=1)
-            for (sample_idx, _, _, _), score in zip(chunk, chunk_scores.cpu().tolist()):
+            chunk_score_tensors.append(chunk_scores)
+            atom_sample_indices.extend(sample_idx for sample_idx, _, _, _ in chunk)
+
+        if chunk_score_tensors:
+            for sample_idx, score in zip(atom_sample_indices, torch.cat(chunk_score_tensors, dim=0).cpu().tolist()):
                 per_sample_scores[sample_idx].append(float(score))
 
         return [self._aggregate_atom_scores(scores) for scores in per_sample_scores]

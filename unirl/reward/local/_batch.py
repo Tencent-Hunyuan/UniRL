@@ -128,22 +128,26 @@ def normalize_rgb_batch(frames: torch.Tensor, device: torch.device | str) -> tor
     return x
 
 
-def preprocess_images_batched(
+def encode_images_batched(
     images: Images,
     tform: Callable[[torch.Tensor], torch.Tensor],
+    encode_fn: Callable[[torch.Tensor], torch.Tensor],
     device: torch.device | str,
     batch_size: int,
 ) -> torch.Tensor:
-    """Transform an ``Images`` batch on ``device`` in ``batch_size`` chunks without CPU/PIL round-trips."""
+    """Preprocess and encode an ``Images`` batch one ``batch_size`` chunk at a time to bound GPU pixel memory."""
     n = len(images)
     if n == 0:
-        return torch.empty((0, 3, 0, 0), dtype=torch.float32, device=device)
+        return torch.empty((0, 0), dtype=torch.float32, device=device)
 
     shape_rows = [tuple(row) for row in images.image_shapes.tolist()]
     if len(set(shape_rows)) == 1:
         dense = images.to_dense()
-        parts = [tform(normalize_rgb_batch(dense[i : i + batch_size], device)) for i in range(0, n, batch_size)]
-        return parts[0] if len(parts) == 1 else torch.cat(parts, dim=0)
+        emb_parts: List[torch.Tensor] = []
+        for i in range(0, n, batch_size):
+            px = tform(normalize_rgb_batch(dense[i : i + batch_size], device))
+            emb_parts.append(encode_fn(px))
+        return emb_parts[0] if len(emb_parts) == 1 else torch.cat(emb_parts, dim=0)
 
     per_sample = images.to_list()
     buckets: Dict[Tuple[int, int, int], List[int]] = defaultdict(list)
@@ -155,11 +159,12 @@ def preprocess_images_batched(
         for start in range(0, len(indices), batch_size):
             chunk_indices = indices[start : start + batch_size]
             stacked = torch.stack([per_sample[i].pixels for i in chunk_indices], dim=0)
-            transformed = tform(normalize_rgb_batch(stacked, device))
+            px = tform(normalize_rgb_batch(stacked, device))
+            emb = encode_fn(px)
             if output is None:
-                output = torch.empty((n, *transformed.shape[1:]), dtype=transformed.dtype, device=transformed.device)
-            out_idx = torch.tensor(chunk_indices, dtype=torch.long, device=transformed.device)
-            output.index_copy_(0, out_idx, transformed)
+                output = torch.empty((n, *emb.shape[1:]), dtype=emb.dtype, device=emb.device)
+            out_idx = torch.tensor(chunk_indices, dtype=torch.long).to(device=emb.device, non_blocking=True)
+            output.index_copy_(0, out_idx, emb)
     return output
 
 
@@ -172,6 +177,7 @@ def encode_clip_unique_prompts(
 ) -> torch.Tensor:
     """Encode deduplicated CLIP prompts with fixed ``max_length=77`` padding for batch invariance."""
     unique_prompts, inverse = deduplicate_prompts(prompts)
+    idx = torch.tensor(inverse, dtype=torch.long).to(device=device, non_blocking=True)
     emb_parts: List[torch.Tensor] = []
     for i in range(0, len(unique_prompts), batch_size):
         text_inputs = processor(
@@ -185,18 +191,24 @@ def encode_clip_unique_prompts(
         text_embs = extract_feature_tensor(model.get_text_features(**text_inputs)).float()
         emb_parts.append(F.normalize(text_embs, p=2, dim=-1))
     unique_embs = torch.cat(emb_parts, dim=0)
-    idx = torch.tensor(inverse, dtype=torch.long, device=unique_embs.device)
     return unique_embs.index_select(0, idx)
 
 
-def encode_clip_images(model: object, pixel_values: torch.Tensor, batch_size: int) -> torch.Tensor:
-    """Encode pre-transformed ``[N, 3, H, W]`` CLIP pixel tensors in ``batch_size`` chunks."""
-    emb_parts: List[torch.Tensor] = []
-    for i in range(0, int(pixel_values.shape[0]), batch_size):
-        px = pixel_values[i : i + batch_size]
-        image_embs = extract_feature_tensor(model.get_image_features(pixel_values=px)).float()
-        emb_parts.append(F.normalize(image_embs, p=2, dim=-1))
-    return torch.cat(emb_parts, dim=0)
+def encode_clip_images(
+    model: object,
+    images: Images,
+    tform: Callable[[torch.Tensor], torch.Tensor],
+    device: torch.device | str,
+    batch_size: int,
+) -> torch.Tensor:
+    """Preprocess and L2-normalize CLIP image embeddings per chunk without holding full pixel batches."""
+    return encode_images_batched(
+        images,
+        tform,
+        lambda px: F.normalize(extract_feature_tensor(model.get_image_features(pixel_values=px)).float(), p=2, dim=-1),
+        device,
+        batch_size,
+    )
 
 
 def batch_resample_mono(

@@ -11,7 +11,7 @@ from unirl.types.primitives import Image as ImagePrimitive
 from unirl.types.primitives import Images, Video
 from unirl.types.reward import RewardRequest
 
-from ._batch import encode_clip_images, encode_clip_unique_prompts, preprocess_images_batched
+from ._batch import encode_clip_images, encode_clip_unique_prompts
 from .pickscore import PickScoreRewardScorer, PickScoreSpec
 
 
@@ -74,14 +74,12 @@ class VideoCLIPDeltaScorer(PickScoreRewardScorer):
 
         with torch.no_grad():
             scale = self.model.logit_scale.exp().float() / 26.0
-            edited_px = preprocess_images_batched(
-                Images.from_list(edited_frames), self._clip_tform, self.device, self.batch_size
+            edited_emb = encode_clip_images(
+                self.model, Images.from_list(edited_frames), self._clip_tform, self.device, self.batch_size
             )
-            source_px = preprocess_images_batched(
-                Images.from_list(source_frames), self._clip_tform, self.device, self.batch_size
+            source_emb = encode_clip_images(
+                self.model, Images.from_list(source_frames), self._clip_tform, self.device, self.batch_size
             )
-            edited_emb = encode_clip_images(self.model, edited_px, self.batch_size)
-            source_emb = encode_clip_images(self.model, source_px, self.batch_size)
             text_emb = encode_clip_unique_prompts(
                 self.model, self.processor, prompts, self.batch_size, self.device
             ).repeat_interleave(k, dim=0)
