@@ -2,16 +2,30 @@
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
-from typing import Callable, Dict, Tuple
+from typing import Callable, Dict, Optional, Tuple
 
 import torch
 from torch import nn
 
 from unirl.train.backend.veomni.ep.models import hi3, qwen3_moe
 from unirl.train.backend.veomni.ep.placement import assign_local_block
+
+
+def _resolve_packed_key(name: str, available_keys: set[str]) -> Optional[str]:
+    """Resolve an exact or base_layer/model-prefix variant of a packed fused expert key."""
+    stem, _, leaf = name.rpartition(".")
+    base_name = f"{stem.removesuffix('.base_layer')}.{leaf}" if stem.endswith(".base_layer") else name
+    candidates = [name, base_name]
+    for cand in list(candidates):
+        candidates.append(cand.removeprefix("model.") if cand.startswith("model.") else f"model.{cand}")
+    for cand in dict.fromkeys(candidates):
+        if cand in available_keys:
+            return cand
+    return None
 
 
 def load_ep_experts_sliced(
@@ -34,64 +48,78 @@ def load_ep_experts_sliced(
     index_path = os.path.join(pretrained_path, "model.safetensors.index.json")
     single_path = os.path.join(pretrained_path, "model.safetensors")
 
-    handles: Dict[str, object] = {}
-    key_to_handle: Dict[str, object] = {}
+    with contextlib.ExitStack() as stack:
+        handles: Dict[str, object] = {}
+        key_to_handle: Dict[str, object] = {}
 
-    if os.path.isfile(index_path):
-        with open(index_path) as f:
-            weight_map = json.load(f).get("weight_map", {})
-        for key, fname in weight_map.items():
-            shard_path = os.path.join(pretrained_path, fname)
-            if shard_path not in handles:
-                handles[shard_path] = safe_open(shard_path, framework="pt", device="cpu")
-            key_to_handle[key] = handles[shard_path]
-    elif os.path.isfile(single_path):
-        handles[single_path] = safe_open(single_path, framework="pt", device="cpu")
-        for key in handles[single_path].keys():
-            key_to_handle[key] = handles[single_path]
-    else:
-        shards = sorted(glob.glob(os.path.join(pretrained_path, "*.safetensors")))
-        if not shards:
-            raise FileNotFoundError(f"load_ep_experts_sliced: no *.safetensors under {pretrained_path!r}")
-        for shard_path in shards:
-            handles[shard_path] = safe_open(shard_path, framework="pt", device="cpu")
-            for key in handles[shard_path].keys():
+        if os.path.isfile(index_path):
+            with open(index_path) as f:
+                weight_map = json.load(f).get("weight_map", {})
+            for key, fname in weight_map.items():
+                shard_path = os.path.join(pretrained_path, fname)
+                if shard_path not in handles:
+                    handles[shard_path] = stack.enter_context(safe_open(shard_path, framework="pt", device="cpu"))
                 key_to_handle[key] = handles[shard_path]
+        elif os.path.isfile(single_path):
+            handles[single_path] = stack.enter_context(safe_open(single_path, framework="pt", device="cpu"))
+            for key in handles[single_path].keys():
+                key_to_handle[key] = handles[single_path]
+        else:
+            shards = sorted(glob.glob(os.path.join(pretrained_path, "*.safetensors")))
+            if not shards:
+                raise FileNotFoundError(f"load_ep_experts_sliced: no *.safetensors under {pretrained_path!r}")
+            for shard_path in shards:
+                handles[shard_path] = stack.enter_context(safe_open(shard_path, framework="pt", device="cpu"))
+                for key in handles[shard_path].keys():
+                    key_to_handle[key] = handles[shard_path]
 
-    available_keys = set(key_to_handle)
+        available_keys = set(key_to_handle)
 
-    def get_tensor(key: str) -> torch.Tensor:
-        return key_to_handle[key].get_tensor(key)
+        def get_tensor(key: str) -> torch.Tensor:
+            return key_to_handle[key].get_tensor(key)
 
-    n = 0
-    for name, param in model.named_parameters():
-        if not is_expert_key(name):
-            continue
-        expected_shape = tuple(param.shape)
-        block = hi3.build_local_fused_block(
-            fused_param_name=name,
-            expected_shape=expected_shape,
-            ep_rank=ep_rank,
-            available_keys=available_keys,
-            get_tensor=get_tensor,
-        )
-        if block is None:
-            block = qwen3_moe.build_local_fused_block(
-                fused_param_name=name,
-                expected_shape=expected_shape,
-                ep_rank=ep_rank,
-                available_keys=available_keys,
-                get_tensor=get_tensor,
-            )
-        if block is None:
-            raise RuntimeError(
-                f"load_ep_experts_sliced: could not rebuild local expert block for {name!r} "
-                f"(expected_shape={expected_shape}, ep_rank={ep_rank}) from {pretrained_path!r}."
-            )
-        block = block.to(device=param.device, dtype=param.dtype)
-        assign_local_block(param, block)
-        del block
-        n += 1
+        n = 0
+        for name, param in model.named_parameters():
+            if not is_expert_key(name):
+                continue
+            expected_shape = tuple(param.shape)
+            packed_key = _resolve_packed_key(name, available_keys)
+            if packed_key is not None:
+                sl = key_to_handle[packed_key].get_slice(packed_key)
+                ckpt_shape = tuple(sl.get_shape())
+                local_experts = expected_shape[0]
+                expected_full_shape = (local_experts * ep_size, *expected_shape[1:])
+                if ckpt_shape != expected_full_shape:
+                    raise RuntimeError(
+                        f"load_ep_experts_sliced: packed key {packed_key!r} shape {ckpt_shape} "
+                        f"!= expected full shape {expected_full_shape} (ep_size={ep_size}, ep_rank={ep_rank})."
+                    )
+                block = sl[ep_rank * local_experts : (ep_rank + 1) * local_experts]
+            else:
+                block = hi3.build_local_fused_block(
+                    fused_param_name=name,
+                    expected_shape=expected_shape,
+                    ep_rank=ep_rank,
+                    available_keys=available_keys,
+                    get_tensor=get_tensor,
+                )
+                if block is None:
+                    block = qwen3_moe.build_local_fused_block(
+                        fused_param_name=name,
+                        expected_shape=expected_shape,
+                        ep_rank=ep_rank,
+                        available_keys=available_keys,
+                        get_tensor=get_tensor,
+                    )
+                if block is None:
+                    raise RuntimeError(
+                        f"load_ep_experts_sliced: could not rebuild local expert block for {name!r} "
+                        f"(expected_shape={expected_shape}, ep_rank={ep_rank}) from {pretrained_path!r}."
+                    )
+            block = block.to(device=param.device, dtype=param.dtype)
+            assign_local_block(param, block)
+            del block
+            n += 1
     return n
 
 
@@ -142,8 +170,8 @@ def register_unsharded_param_hooks(model: nn.Module) -> Dict[str, int]:
     """All-gather sharded weights for root modules called OUTSIDE the FSDP forward."""
     from torch.distributed.tensor import DTensor
 
-    # Map id(module) -> (local_storage_ptr, local_tensor_version, cached_full_parameter)
-    full_cache: Dict[int, Tuple[int, int, nn.Parameter]] = {}
+    # Map id(module) -> (rank_symmetric_version_key, cached_full_parameter)
+    full_cache: Dict[int, Tuple[Tuple[torch.device, torch.dtype, Tuple[int, ...], int], nn.Parameter]] = {}
     sharded_cache: Dict[int, nn.Parameter] = {}  # id(module) -> sharded weight (mid-call only)
 
     def _pre(m, args):
@@ -157,13 +185,13 @@ def register_unsharded_param_hooks(model: nn.Module) -> Dict[str, int]:
                 m._parameters["weight"] = w.full_tensor()  # type: ignore[assignment]
             else:
                 local_t = w._local_tensor
-                version_key = (int(local_t.data_ptr()), int(local_t._version))
+                version_key = (local_t.device, local_t.dtype, tuple(local_t.shape), int(local_t._version))
                 cached = full_cache.get(id(m))
-                if cached is None or (cached[0], cached[1]) != version_key:
+                if cached is None or cached[0] != version_key:
                     full = nn.Parameter(w.full_tensor().detach(), requires_grad=False)
-                    full_cache[id(m)] = (version_key[0], version_key[1], full)
+                    full_cache[id(m)] = (version_key, full)
                 else:
-                    full = cached[2]
+                    full = cached[1]
                 m._parameters["weight"] = full
 
     def _post(m, args, output):
