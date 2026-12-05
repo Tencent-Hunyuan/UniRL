@@ -17,10 +17,12 @@ MINIMAX_H3_LATENT_CHANNELS = 24
 MINIMAX_H3_PATCH_SIZE = (1, 2, 2)
 # Audio VAE latent width -- the feature dim of ONE packed audio row, and the
 # transformer's ``audio_in_channels``. Distinct from
-# ``vendor.MINIMAX_H3_AUDIO_CHANNELS`` (= 2), which counts the STEREO channels
+# ``MINIMAX_H3_AUDIO_CHANNELS`` (= 2), which counts the STEREO channels
 # that make audio occupy two channel-major row blocks. Conflating the two makes
 # the audio x_T 2 wide instead of 32 and mis-shapes ``audio_proj_in``.
 MINIMAX_H3_AUDIO_LATENT_CHANNELS = 32
+# MiniMax-H3 conditions on Qwen3-VL's unnormalized ``hidden_states[50]``.
+MINIMAX_H3_TEXT_ENCODER_LAYER = 50
 
 
 @dataclass
@@ -103,6 +105,7 @@ class MiniMaxH3PipelineConfig:
 
     weight_sync_param_name_prefix: str = "transformer."
 
+    full_finetune_blocks: bool = False
     use_lora: bool = False
     lora_target_modules: Optional[List[str]] = None
 
@@ -116,5 +119,6 @@ __all__ = [
     "MINIMAX_H3_PATCH_SIZE",
     "MINIMAX_H3_SPATIAL_COMPRESSION",
     "MINIMAX_H3_TEMPORAL_COMPRESSION",
+    "MINIMAX_H3_TEXT_ENCODER_LAYER",
     "MiniMaxH3PipelineConfig",
 ]

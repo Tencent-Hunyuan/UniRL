@@ -106,8 +106,8 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   per-sequence values. `loss_mask`-inactive tokens never enter a denominator, and a fully-masked
   sequence still counts as one sequence that contributes 0. GSPO is sequence-level and takes no
   `loss_agg_mode`. `TrainStack` and the `UnifiedModelTrainStack` AR track share the resolution
-  (`train/stack/loss_scale.py`); `train/readme.md` Gotchas define "one update" per stack (an
-  accumulation window averages its parts) and the zero-token behaviour.
+  (`StageAlgorithm.loss_units` → `train/stack/loss_scale.py`); `train/readme.md` Gotchas define
+  "one update" per stack (an accumulation window averages its parts) and the zero-token behaviour.
 - **`DiffusionTeacherProvider` contract, lifecycle, and isolation** — `DiffusionOPD`
   delegates teacher replay to a `DiffusionTeacherProvider`. Replay always runs under
   `torch.no_grad()` and returns detached means `[B, S', *latent]`, never leaking teacher

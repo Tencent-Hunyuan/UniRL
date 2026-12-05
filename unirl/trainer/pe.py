@@ -16,15 +16,20 @@ from hydra.utils import instantiate
 from omegaconf import DictConfig
 
 from unirl.distributed.group.placement import placement, remote
-from unirl.distributed.tensor import hydrate
 from unirl.models.pe.pipeline import PEPipeline
+from unirl.reward.service import score_and_attach
 from unirl.train.stack import TrainStepResult
-from unirl.trainer.base import BaseTrainer, build_sampling_dict, prepare_input_sample
+from unirl.trainer.base import BaseTrainer, build_sampling_dict, pad_eval_inputs, prepare_input_sample
 from unirl.trainer.eval_suites import build_eval_suites
 from unirl.trainer.hydra import parse_hydra_cfg, remote_hydra
 from unirl.types.sample import Sample
 from unirl.types.sample_id import parent_id
-from unirl.types.sampling import ARSamplingParams, BaseSamplingParams, DiffusionSamplingParams
+from unirl.types.sampling import (
+    ARSamplingParams,
+    BaseSamplingParams,
+    DiffusionSamplingParams,
+    total_samples_per_prompt,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -82,15 +87,12 @@ class PETrainer(BaseTrainer):
         self._diffusion_group_scope = diffusion_group_scope
         rollout_parsed = parse_hydra_cfg(rollout_cfg)
         takes_pipeline = "pipeline" in inspect.signature(rollout_parsed["role_cls"]).parameters
-        self._takes_pipeline = takes_pipeline
         if takes_pipeline:
             if sync_cfg is not None:
                 raise ValueError(
                     "PETrainer: trainside direct-sampling engine reads the live training weights and cannot use a `sync:` block."
                 )
         else:
-            if freeze_diffusion:
-                raise ValueError("PETrainer: freeze_diffusion requires the trainside rollout engine.")
             if sync_cfg is None or any(sync_cfg.get(track) is None for track in self._train_tracks):
                 raise ValueError(
                     f"PETrainer: dedicated rollout engine requires `sync:` tracks {list(self._train_tracks)}."
@@ -118,11 +120,12 @@ class PETrainer(BaseTrainer):
         self.ar_sync = None
 
         with placement(self.pool, fraction=1.0, shared_workers=True):
-            self.diffusion = (
-                self._wire_rollout_only_side(diffusion_cfg)
-                if self._freeze_diffusion
-                else self._wire_side(diffusion_cfg)
-            )
+            if not self._freeze_diffusion:
+                self.diffusion = self._wire_side(diffusion_cfg)
+            elif takes_pipeline:
+                self.diffusion = self._wire_rollout_only_side(diffusion_cfg)
+            else:
+                self.diffusion = _Side(bundle=None, pipeline=None)  # the dedicated engine renders with its own copy
             self.ar = self._wire_rollout_only_side(ar_cfg) if self._freeze_llm else self._wire_side(ar_cfg)
 
             if takes_pipeline:
@@ -144,9 +147,10 @@ class PETrainer(BaseTrainer):
             )
 
             if sync_cfg is not None:
-                self.diffusion_sync = remote_hydra(
-                    sync_cfg.diffusion, backend=self.diffusion.backend, rollout=self.rollout
-                )
+                if not self._freeze_diffusion:
+                    self.diffusion_sync = remote_hydra(
+                        sync_cfg.diffusion, backend=self.diffusion.backend, rollout=self.rollout
+                    )
                 if not self._freeze_llm:
                     self.ar_sync = remote_hydra(sync_cfg.ar, backend=self.ar.backend, rollout=self.rollout)
 
@@ -178,8 +182,8 @@ class PETrainer(BaseTrainer):
         ar_params = base["ar"]
         sde_indices = diff_params.get_sde_indices(rollout_id)
         diffusion = dataclasses.replace(diff_params, sde_indices=sde_indices, scheduler=None)
-        if self._takes_pipeline and len(inputs.parts) == 2 and set(inputs.parts[1].primitives) == {"image"}:
-            # PEPipeline reads the source image off the root; the composed engine cannot carry one.
+        if len(inputs.parts) == 2 and set(inputs.parts[1].primitives) == {"image"}:
+            # The PE rollout reads the source image off the root, keeping the request at [input, ar, diffusion].
             root, source = inputs.parts
             parents = [parent_id(sid) for sid in source.sample_ids]
             if sorted(parents) != sorted(root.sample_ids):
@@ -190,7 +194,7 @@ class PETrainer(BaseTrainer):
         request = prepare_input_sample(
             inputs,
             rollout_id,
-            allowed_primitives={"text", "image"} if self._takes_pipeline else {"text"},
+            allowed_primitives={"text", "image"},
             caller="PETrainer._build_request_sample",
             control={"ar": {}, "chat": {}},
             require_single_input_part=True,
@@ -210,38 +214,33 @@ class PETrainer(BaseTrainer):
         """One ``rollout → reward → credit-assign → advantage → step`` pass."""
         t0 = time.perf_counter()
         self.rollout.wake_up()
-        if sync_weights and self.diffusion_sync is not None:
-            self.diffusion_sync.sync()
-            if self.ar_sync is not None:
-                self.ar_sync.sync()
+        if sync_weights:
+            for sync in (self.diffusion_sync, self.ar_sync):
+                if sync is not None:
+                    sync.sync()
         if self._enable_fsdp_offload:
-            self.diffusion.backend.offload()
-            if self.ar.backend is not None:
-                self.ar.backend.offload()
+            for side in (self.diffusion, self.ar):
+                if side.backend is not None:
+                    side.backend.offload()
         sample = self.rollout.generate(sample)
         self.rollout.sleep()
         if self._enable_fsdp_offload:
-            self.diffusion.backend.onload()
-            if self.ar.backend is not None:
-                self.ar.backend.onload()
+            for side in (self.diffusion, self.ar):
+                if side.backend is not None:
+                    side.backend.onload()
 
         ar_idx = sample.gen_part_index(ARSamplingParams)
         diff_idx = sample.gen_part_index(DiffusionSamplingParams)
         parts_by_name = {"ar": ar_idx, "diffusion": diff_idx}
 
-        sample = self.reward.score_and_attach(sample)
-        diff_part = sample.parts[diff_idx]
-        if diff_part.rewards is not None:
-            diff_part.rewards = hydrate(diff_part.rewards)
-        if isinstance(diff_part.component_rewards, dict):
-            diff_part.component_rewards = {name: hydrate(value) for name, value in diff_part.component_rewards.items()}
+        sample = score_and_attach(self.reward, sample)
 
         sample = sample.propagate_rewards(op="mean")
 
         mean_reward = 0.0
         di_rewards = sample.parts[diff_idx].rewards
         if di_rewards is not None:
-            mean_reward = float(hydrate(di_rewards).to(torch.float32).mean().item())
+            mean_reward = float(di_rewards.to(torch.float32).mean().item())
 
         new_parts = list(sample.parts)
         for name in self._train_tracks:
@@ -273,10 +272,9 @@ class PETrainer(BaseTrainer):
         eval_sp = {**self.sampling_params, "diffusion": eval_diffusion}
         self.rollout.wake_up()
         try:
-            if self.diffusion_sync is not None:
-                self.diffusion_sync.sync()
-                if self.ar_sync is not None:
-                    self.ar_sync.sync()
+            for sync in (self.diffusion_sync, self.ar_sync):
+                if sync is not None:
+                    sync.sync()
             scorers = [("reward", self.reward)] + [
                 (s.name, s.reward) for s in self._eval_suites if s.data_source is None
             ]
@@ -309,18 +307,27 @@ class PETrainer(BaseTrainer):
         all_inputs = data_source.get_eval_samples(num_prompts)
         n_prompts = all_inputs.batch_size
         chunk = max(1, self.batch_size)
-        usable = n_prompts - n_prompts % chunk or n_prompts
+        fanout = total_samples_per_prompt(eval_sp)
+        # Rollout DP-splits each request, so ragged eval sets are padded to full chunks and pad roots go unscored.
+        dispatch_inputs = pad_eval_inputs(all_inputs, chunk)
         sums = {name: 0.0 for name, _ in scorers}
         counts = {name: 0 for name, _ in scorers}
-        for start in range(0, usable, chunk):
-            sub = all_inputs.slice(start, min(start + chunk, n_prompts))
+        for start in range(0, dispatch_inputs.batch_size, chunk):
+            sub = dispatch_inputs.slice(start, start + chunk)
+            n_real = min(chunk, n_prompts - start)
             request = self._build_request_sample(sub, step, sampling=eval_sp)
             generated = self.rollout.generate(request)
             for name, reward in scorers:
-                scored = reward.score_and_attach(generated)
+                scored = score_and_attach(reward, generated)
                 rewards = scored.parts[-1].rewards
                 if rewards is not None:
-                    r = hydrate(rewards).to(torch.float32)
+                    r = rewards.to(torch.float32)
+                    if r.numel() != sub.batch_size * fanout:
+                        raise RuntimeError(
+                            f"PETrainer._eval_pass: reward count {r.numel()} != dispatch roots "
+                            f"{sub.batch_size} * fanout {fanout}."
+                        )
+                    r = r[: n_real * fanout]
                     sums[name] += float(r.sum().item())
                     counts[name] += int(r.numel())
         return {name: sums[name] / max(1, counts[name]) for name, _ in scorers}

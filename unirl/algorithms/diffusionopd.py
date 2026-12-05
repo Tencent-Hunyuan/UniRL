@@ -330,29 +330,28 @@ class FullModelTeacherProvider(DiffusionTeacherProvider):
         """Offload the teacher to CPU or sleep mode."""
         if self.offload_to_cpu and self._is_awake:
             self._to_device(torch.device("cpu"))
-            if torch.cuda.is_available() and self.device.type == "cuda":
-                torch.cuda.empty_cache()
             self._is_awake = False
 
     def teardown(self) -> None:
         """Release teacher resources, terminate roles, and reclaim memory."""
-        errors: List[tuple[str, BaseException]] = []
+        if getattr(self, "_torn_down", False):
+            return
+        errors: List[tuple[str, Exception]] = []
         if self.role is not None:
             cleanup = getattr(self.role, "teardown", None) or getattr(self.role, "shutdown", None)
             if callable(cleanup):
                 try:
                     cleanup()
-                except BaseException as exc:
+                except Exception as exc:
                     errors.append(("role cleanup", exc))
             self.role = None
         try:
             if self.offload_to_cpu or self._is_awake:
                 self._to_device(torch.device("cpu"))
-                if torch.cuda.is_available() and self.device.type == "cuda":
-                    torch.cuda.empty_cache()
             self._is_awake = False
-        except BaseException as exc:
+        except Exception as exc:
             errors.append(("model offload", exc))
+        self._torn_down = True
         if errors:
             details = ", ".join(name for name, _ in errors)
             raise RuntimeError(f"FullModelTeacherProvider.teardown failed during {details}.") from errors[0][1]
