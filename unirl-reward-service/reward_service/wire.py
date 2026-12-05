@@ -45,6 +45,11 @@ def decode_image(image_b64: str, *, budget: ImageBudget | None = None) -> Image.
     try:
         image = Image.open(io.BytesIO(raw))
         width, height = image.size
+    except Image.DecompressionBombError as exc:
+        raise HTTPException(
+            status_code=413,
+            detail=f"image exceeds the {MAX_IMAGE_PIXELS}-pixel limit",
+        ) from exc
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"invalid image_b64: {exc}") from exc
     if width * height > MAX_IMAGE_PIXELS:
