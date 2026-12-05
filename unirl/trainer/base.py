@@ -198,7 +198,7 @@ class BaseTrainer:
         self.pool.reset_transfer_queue_buffers()
 
     def _init_wandb(self, *, num_rollouts: Optional[int] = None, extra: Optional[Dict[str, Any]] = None) -> None:
-        """Build the (rank-0/driver) wandb logger from the optional ``logging`` block."""
+        """Build the driver logger from the optional ``logging`` block."""
         from unirl.utils.wandb_logger import init_logger
 
         cfg = self.logging_cfg or {}
@@ -237,6 +237,7 @@ class BaseTrainer:
             enabled=report,
             run_id=self._resume_state.get("wandb_run_id"),
             optimizer_step=int(self._resume_state.get("optimizer_step") or 0),
+            tensorboard_dir=cfg.get("tensorboard_dir"),
         )
         if self.wandb_logger.initialized:
             logger.info("WandB initialized: project=%s run=%s", project, cfg.get("run_name"))

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import torch
 
-from reward_service.scorers._common import resolve_dtype, resolve_model_path, split_last_turn
+from reward_service.scorers._common import resolve_dtype, resolve_model_path, score_clip_pairs, split_last_turn
 from reward_service.scorers.base import BaseScorer, ScoreItem
 from reward_service.scorers.registry import register
 
@@ -39,19 +39,8 @@ class ClipScorer(BaseScorer):
         if not items:
             return []
         prompts, images = split_last_turn(items)
-
-        inputs = self.processor(
-            text=prompts,
-            images=images,
-            return_tensors="pt",
-            padding="max_length",
-            truncation=True,
-            max_length=77,
-        )
-        inputs = {k: v.to(self.device) for k, v in inputs.items()}
-        outputs = self.model(**inputs)
-        scores = (outputs.logits_per_image.diagonal() / 30.0).float().cpu().tolist()
-        return [{"clip": float(s)} for s in scores]
+        scores = score_clip_pairs(self.model, self.processor, prompts, images, self.device, scale_divisor=30.0)
+        return [{"clip": s} for s in scores]
 
 
 register("clip", ClipScorer)
