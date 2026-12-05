@@ -96,12 +96,11 @@ def score_clip_pairs(
         return_tensors="pt",
     )
     text_inputs = {k: v.to(device=device, non_blocking=True) for k, v in text_inputs.items()}
+    inverse_idx = torch.tensor(inverse, dtype=torch.long).to(device=device, non_blocking=True)
 
     image_embs = _normalize_clip_features(model.get_image_features(**image_inputs), "image")
     unique_text_embs = _normalize_clip_features(model.get_text_features(**text_inputs), "text")
-    text_embs = unique_text_embs.index_select(
-        0, torch.tensor(inverse, dtype=torch.long, device=unique_text_embs.device)
-    )
+    text_embs = unique_text_embs.index_select(0, inverse_idx)
 
     logit_scale = model.logit_scale.exp().float() / scale_divisor
     scores = logit_scale * (text_embs * image_embs).sum(dim=-1)
