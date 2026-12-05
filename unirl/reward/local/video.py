@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import time
 from dataclasses import dataclass
-from typing import List
+from typing import Any, List
 
 import torch
 
@@ -64,64 +64,66 @@ class VideoRewardScorer(RewardBackend):
             )
 
         try:
-            all_frames: List[ImagePrimitive] = []
-            frame_counts: List[int] = []
+            chunk_limit = max(1, int(getattr(self.frame_scorer, "batch_size", 1)))
+            alignment_sums = [0.0] * len(videos)
+            alignment_counts = [0] * len(videos)
             temporal_scores_t: List[torch.Tensor] = []
-            for video in videos:
-                sampled = self._sample_frame_tensors(video)
-                all_frames.extend(ImagePrimitive(pixels=sampled[j]) for j in range(int(sampled.shape[0])))
-                frame_counts.append(int(sampled.shape[0]))
-                temporal_scores_t.append(self._compute_temporal_consistency_tensor(video))
 
-            original = (
-                None
-                if request.original_prompt is None
-                else Texts(
-                    texts=[
-                        prompt
-                        for prompt, count in zip(request.original_prompt.texts, frame_counts)
-                        for _ in range(count)
-                    ]
+            chunk_frames: List[ImagePrimitive] = []
+            chunk_video_ids: List[int] = []
+            chunk_orig: List[str] = []
+            chunk_gen: List[str] = []
+            chunk_meta: List[Any] = []
+
+            def _flush_chunk() -> None:
+                if not chunk_frames:
+                    return
+                frame_request = RewardRequest(
+                    generated={"image": Images.from_list(chunk_frames)},
+                    original_prompt=None if request.original_prompt is None else Texts(texts=list(chunk_orig)),
+                    generation_prompt=None if request.generation_prompt is None else Texts(texts=list(chunk_gen)),
+                    metadata=None if request.metadata is None else list(chunk_meta),
                 )
-            )
-            generation = (
-                None
-                if request.generation_prompt is None
-                else Texts(
-                    texts=[
-                        prompt
-                        for prompt, count in zip(request.generation_prompt.texts, frame_counts)
-                        for _ in range(count)
-                    ]
-                )
-            )
-            metadata = (
-                None
-                if request.metadata is None
-                else [meta for meta, count in zip(request.metadata, frame_counts) for _ in range(count)]
-            )
-            frame_request = RewardRequest(
-                generated={"image": Images.from_list(all_frames)},
-                original_prompt=original,
-                generation_prompt=generation,
-                metadata=metadata,
-            )
-            frame_response = self.frame_scorer.compute_rewards(frame_request)
-            if frame_response.successes and not all(frame_response.successes):
-                err = next((e for e in frame_response.errors if e), "frame scorer failed")
-                raise RuntimeError(f"VideoRewardScorer inner scorer failed: {err}")
+                frame_response = self.frame_scorer.compute_rewards(frame_request)
+                if frame_response.successes and not all(frame_response.successes):
+                    err = next((e for e in frame_response.errors if e), "frame scorer failed")
+                    raise RuntimeError(f"VideoRewardScorer inner scorer failed: {err}")
+                for vid, score in zip(chunk_video_ids, frame_response.rewards):
+                    alignment_sums[vid] += float(score)
+                    alignment_counts[vid] += 1
+                chunk_frames.clear()
+                chunk_video_ids.clear()
+                chunk_orig.clear()
+                chunk_gen.clear()
+                chunk_meta.clear()
+
+            for vid, video in enumerate(videos):
+                temporal_scores_t.append(self._compute_temporal_consistency_tensor(video))
+                sampled = self._sample_frame_tensors(video)
+                orig_text = request.original_prompt.texts[vid] if request.original_prompt is not None else None
+                gen_text = request.generation_prompt.texts[vid] if request.generation_prompt is not None else None
+                meta_item = request.metadata[vid] if request.metadata is not None else None
+                for j in range(int(sampled.shape[0])):
+                    chunk_frames.append(ImagePrimitive(pixels=sampled[j]))
+                    chunk_video_ids.append(vid)
+                    if orig_text is not None:
+                        chunk_orig.append(orig_text)
+                    if gen_text is not None:
+                        chunk_gen.append(gen_text)
+                    if meta_item is not None:
+                        chunk_meta.append(meta_item)
+                    if len(chunk_frames) >= chunk_limit:
+                        _flush_chunk()
+                del sampled
+            _flush_chunk()
 
             target_dev = temporal_scores_t[0].device
             temporal_rewards = torch.stack([t.to(device=target_dev) for t in temporal_scores_t]).cpu().tolist()
-            rewards: List[float] = []
-            alignment_rewards: List[float] = []
-            offset = 0
-            for count, temporal_reward in zip(frame_counts, temporal_rewards):
-                video_frame_rewards = frame_response.rewards[offset : offset + count]
-                offset += count
-                alignment_reward = sum(video_frame_rewards) / len(video_frame_rewards)
-                alignment_rewards.append(alignment_reward)
-                rewards.append(self.alignment_weight * alignment_reward + self.temporal_weight * temporal_reward)
+            alignment_rewards = [s / c for s, c in zip(alignment_sums, alignment_counts)]
+            rewards = [
+                self.alignment_weight * a + self.temporal_weight * t
+                for a, t in zip(alignment_rewards, temporal_rewards)
+            ]
 
             return RewardResponse(
                 rewards=rewards,

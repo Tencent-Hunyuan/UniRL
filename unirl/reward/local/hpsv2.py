@@ -145,7 +145,7 @@ class HPSv2RewardScorer(LocalRewardBackend):
                 image_features = encode_images_batched(
                     images_prim,
                     self._hpsv2_tensor_tform,
-                    lambda img_chunk: self.model(image=img_chunk, text=None)["image_features"].float(),
+                    lambda img_chunk: self.model.encode_image(img_chunk, normalize=True).float(),
                     self.device,
                     self.batch_size,
                 )
@@ -153,8 +153,7 @@ class HPSv2RewardScorer(LocalRewardBackend):
                     text_input = self._hpsv2_tokenizer(unique_prompts[i : i + self.batch_size]).to(
                         device=self.device, non_blocking=True
                     )
-                    outputs = self.model(image=None, text=text_input)
-                    text_parts.append(outputs["text_features"].float())
+                    text_parts.append(self.model.encode_text(text_input, normalize=True).float())
 
             unique_text_features = torch.cat(text_parts, dim=0)
             text_features = unique_text_features.index_select(0, idx)

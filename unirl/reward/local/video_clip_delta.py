@@ -69,17 +69,28 @@ class VideoCLIPDeltaScorer(PickScoreRewardScorer):
             return []
 
         k = self.num_score_frames
-        edited_frames = [f for v in edited_videos for f in self._sample_frames(v, k)]
-        source_frames = [f for v in source_videos for f in self._sample_frames(v, k)]
+        videos_per_chunk = max(1, self.batch_size // k)
 
         with torch.no_grad():
             scale = self.model.logit_scale.exp().float() / 26.0
-            edited_emb = encode_clip_images(
-                self.model, Images.from_list(edited_frames), self._clip_tform, self.device, self.batch_size
-            )
-            source_emb = encode_clip_images(
-                self.model, Images.from_list(source_frames), self._clip_tform, self.device, self.batch_size
-            )
+            edited_emb_parts: List[torch.Tensor] = []
+            source_emb_parts: List[torch.Tensor] = []
+            for start in range(0, n, videos_per_chunk):
+                end = min(n, start + videos_per_chunk)
+                edited_chunk = [f for v in edited_videos[start:end] for f in self._sample_frames(v, k)]
+                source_chunk = [f for v in source_videos[start:end] for f in self._sample_frames(v, k)]
+                edited_emb_parts.append(
+                    encode_clip_images(
+                        self.model, Images.from_list(edited_chunk), self._clip_tform, self.device, self.batch_size
+                    )
+                )
+                source_emb_parts.append(
+                    encode_clip_images(
+                        self.model, Images.from_list(source_chunk), self._clip_tform, self.device, self.batch_size
+                    )
+                )
+            edited_emb = edited_emb_parts[0] if len(edited_emb_parts) == 1 else torch.cat(edited_emb_parts, dim=0)
+            source_emb = source_emb_parts[0] if len(source_emb_parts) == 1 else torch.cat(source_emb_parts, dim=0)
             text_emb = encode_clip_unique_prompts(
                 self.model, self.processor, prompts, self.batch_size, self.device
             ).repeat_interleave(k, dim=0)
