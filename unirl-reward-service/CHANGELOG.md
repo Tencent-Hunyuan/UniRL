@@ -8,6 +8,26 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ## [Unreleased]
 
+### Security — bound request-body and image-decode memory (#710)
+
+- `/score` (both `server.py` and `direct_server.py`) rejects declared
+  `Content-Length` above `wire.MAX_REQUEST_BYTES` (64 MB) with 413 before JSON
+  parsing (`wire.add_body_size_limit`, registered on both apps).
+- `wire.decode_image` / `request_to_item` cap each `image_b64` turn at
+  `wire.MAX_IMAGE_PIXELS` (4096x4096), checked from the image header before
+  `.convert("RGB")` materialises the pixel buffer; conversion failures are
+  still 400.
+- Total decoded pixels per HTTP body are bounded by a shared
+  `wire.ImageBudget` (`wire.MAX_DECODED_PIXELS`, 2x `MAX_IMAGE_PIXELS`);
+  `server.py` and `direct_server.py` thread one budget through the batch. A
+  1 KB request can no longer allocate hundreds of MB (was ~744x-900x
+  amplification per image, unbounded in `history`).
+- `schemas` `max_length` bounds: `ScoreRequest.requests` (1024),
+  `RewardRequest.history` (512), `required_rewards` (64), per-turn `text`
+  (256 KiB), `image_b64` (32 MB -> b64), `video_b64` (32 MB -> b64). Large
+  videos should use `video_path`. Clients sending bigger payloads now get
+  422/413; nothing currently shipped in this repo exceeds these.
+
 ### Added (2026-12-01) — upstream MIT licenses for the vendored scorer subsets
 
 - **`_videoalign/LICENSE` and `_editreward/LICENSE`** vendored verbatim from
