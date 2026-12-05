@@ -424,7 +424,7 @@ def _collect_filtered_state_dict(
 
     from safetensors.torch import safe_open
 
-    from unirl.train.backend.veomni.ep.models.hi3 import _EXPERT_RE
+    from unirl.train.backend.veomni.ep.models.hi3 import _EXPERT_RE, is_fused_expert_param
 
     index_path = os.path.join(pretrained_path, "model.safetensors.index.json")
     single_path = os.path.join(pretrained_path, "model.safetensors")
@@ -434,7 +434,7 @@ def _collect_filtered_state_dict(
     def _matches(key: str) -> bool:
         if not key.startswith(prefix_dots):
             return False
-        if skip_experts and _EXPERT_RE.match(key) is not None:
+        if skip_experts and (_EXPERT_RE.match(key) is not None or is_fused_expert_param(key)):
             return False
         return True
 
