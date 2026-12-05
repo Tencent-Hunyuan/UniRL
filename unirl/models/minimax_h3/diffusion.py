@@ -18,6 +18,7 @@ from unirl.types.sampling import DiffusionSamplingParams, compute_trajectory_pos
 from unirl.types.segments.latent import LatentSegment, make_video_segment
 from unirl.utils.dtypes import parse_torch_dtype
 
+from ._compat import enable_batched_timestep_indices
 from .bundle import MiniMaxH3Bundle
 from .conditions import MiniMaxH3Conditions
 from .config import MINIMAX_H3_AUDIO_LATENT_CHANNELS
@@ -53,6 +54,7 @@ class MiniMaxH3DiffusionStep(DiffusionStep[MiniMaxH3Bundle, MiniMaxH3Conditions]
     """Per-step MiniMax-H3 denoising kernel -- stateless."""
 
     def __init__(self, bundle: MiniMaxH3Bundle) -> None:
+        enable_batched_timestep_indices()
         self.bundle = bundle
 
     def predict_noise(
@@ -158,7 +160,7 @@ class MiniMaxH3DiffusionStage(BatchedStepReplayMixin, DiffusionStage[MiniMaxH3Co
             num_steps == params.num_inference_steps,
             f"MiniMaxH3DiffusionStage: schedule holds {num_steps} transitions but params.num_inference_steps="
             f"{params.num_inference_steps}. UniRL counts model evaluations, so N steps require N+1 sigma points; "
-            f"the vendored MiniMaxH3Scheduler counts those grid points and therefore uses set_timesteps(N+1).",
+            f"MiniMaxH3Scheduler counts those grid points and therefore uses set_timesteps(N+1).",
         )
         self.video_strategy.init_schedule(sigmas)
         self.audio_strategy.init_schedule(audio_sigmas)

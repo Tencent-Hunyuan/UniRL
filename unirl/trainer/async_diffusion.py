@@ -6,8 +6,8 @@ from dataclasses import replace
 from typing import Any, Dict, Optional, Tuple
 
 import torch
+from hydra.utils import get_class
 
-from unirl.distributed.tensor import hydrate
 from unirl.train.stack import TrainStepResult
 from unirl.trainer.async_rollout import (
     AsyncRolloutTrainerMixin,
@@ -58,6 +58,12 @@ class AsyncDiffusionTrainer(AsyncRolloutTrainerMixin, DiffusionTrainer):
                 "that is about to be asked to generate. Drop the key or use the synchronous "
                 "trainer."
             )
+        algo_cls = get_class(diffusion_kwargs["algorithm_cfg"]["_target_"])
+        if algo_cls.requires_per_sample_sde_index:
+            raise ValueError(
+                f"AsyncDiffusionTrainer does not stratify per-prompt SDE steps, which {algo_cls.__name__} "
+                "requires; use the synchronous DiffusionTrainer."
+            )
         cfg = diffusion_kwargs["cfg"]
         train_fraction = diffusion_kwargs.get("train_fraction", 0.5)
         configured_concurrency = cfg.get("worker_max_concurrency")
@@ -96,9 +102,6 @@ class AsyncDiffusionTrainer(AsyncRolloutTrainerMixin, DiffusionTrainer):
         part = sample.parts[-1]
         mean_reward = 0.0
         if part.rewards is not None:
-            part.rewards = hydrate(part.rewards)
-            if isinstance(part.component_rewards, dict):
-                part.component_rewards = {name: hydrate(value) for name, value in part.component_rewards.items()}
             mean_reward = float(part.rewards.to(torch.float32).mean().item())
         part = part.compute_advantages(normalize=True, use_global_std=self._adv_use_global_std)
         sample = sample.replace_frontier(part)

@@ -10,7 +10,7 @@ from .config import (
     MiniMaxH3PipelineConfig,
 )
 from .diffusion import MiniMaxH3DiffusionStage, MiniMaxH3DiffusionStep
-from .packing import MiniMaxH3Geometry, build_layout, row_timestep_plan
+from .packing import MiniMaxH3Geometry, build_layout, build_t2va_layout, row_timestep_plan
 from .pipeline import MiniMaxH3Pipeline
 from .text_embed import MiniMaxH3TextEmbedStage
 from .vae import (
@@ -37,5 +37,6 @@ __all__ = [
     "MiniMaxH3TextEmbedStage",
     "MiniMaxH3VideoDecodeStage",
     "build_layout",
+    "build_t2va_layout",
     "row_timestep_plan",
 ]

@@ -20,7 +20,9 @@ class MiniMaxH3KeyframeCondition(Condition):
 
     rows: List[torch.Tensor] = concat_field(default_factory=list)  # per sample [K * rows_per_frame, 96] fp32, noised
     anchors: List[Tuple[str, ...]] = concat_field(default_factory=list)  # per sample (), ("first",), ("last",) or both
-    text_token_tags: List[torch.Tensor] = concat_field(default_factory=list)  # per sample [L] long, 0 vision / 1 text
+    text_token_tags: List[torch.Tensor] = concat_field(
+        default_factory=list, device="cpu"
+    )  # per sample [L] long, 0 vision / 1 text
 
     def __post_init__(self) -> None:
         require(
@@ -28,6 +30,10 @@ class MiniMaxH3KeyframeCondition(Condition):
             f"MiniMaxH3KeyframeCondition: rows/anchors/text_token_tags hold {len(self.rows)}/{len(self.anchors)}/"
             f"{len(self.text_token_tags)} samples; they must be per-sample aligned",
         )
+        self.text_token_tags = [
+            tag.cpu() if isinstance(tag, torch.Tensor) and tag.device.type != "cpu" else tag
+            for tag in self.text_token_tags
+        ]
 
 
 @dataclass
