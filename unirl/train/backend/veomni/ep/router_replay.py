@@ -215,13 +215,14 @@ def patch_moe_router_replay(model: nn.Module) -> int:
         def _make_wrapped_gate_forward(g: nn.Module, orig_fn):
             def _wrapped(*args, **kwargs):
                 out = orig_fn(*args, **kwargs)
-                if get_active_replay() is None:
+                ctrl = get_active_replay()
+                if ctrl is None:
                     return out
                 if isinstance(out, tuple) and len(out) == 3:
                     router_logits, routing_weights, selected_experts = out
                     scores = F.softmax(router_logits, dtype=torch.float32, dim=-1)
                     replayed = maybe_replay_indices(g, scores, selected_experts)
-                    if not torch.equal(replayed, selected_experts):
+                    if ctrl.mode == "replay" and replayed is not selected_experts:
                         routing_weights = scores.gather(1, replayed)
                         if getattr(g, "norm_topk_prob", False):
                             routing_weights = routing_weights / routing_weights.sum(dim=-1, keepdim=True).clamp_min(

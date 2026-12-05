@@ -128,11 +128,12 @@ class FusedHunyuanMoE(nn.Module):
         topk_weights: torch.Tensor,
         topk_idx: torch.Tensor,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        if get_active_replay() is None:
+        ctrl = get_active_replay()
+        if ctrl is None:
             return topk_weights, topk_idx
 
         replayed_idx = maybe_replay_indices(self.gate, topk_weights, topk_idx)
-        if not torch.equal(replayed_idx, topk_idx):
+        if ctrl.mode == "replay" and replayed_idx is not topk_idx:
             scores: Optional[torch.Tensor] = None
             hidden = hidden_states.shape[-1]
             scoring_func = getattr(self.gate, "scoring_func", "softmax")
@@ -147,11 +148,14 @@ class FusedHunyuanMoE(nn.Module):
             if scores is not None:
                 flat_idx = replayed_idx.reshape(scores.shape[0], -1).long()
                 gathered = scores.gather(1, flat_idx)
-                if getattr(self.gate, "norm_topk_prob", False):
+                # HI3 easy_topk normalizes top-k softmax weights to sum to 1; keep explicit norm_topk_prob=False opt-out.
+                if getattr(self.gate, "norm_topk_prob", scoring_func != "sigmoid"):
                     gathered = gathered / gathered.sum(dim=-1, keepdim=True).clamp_min(1e-20)
-                scaling = float(getattr(self.gate, "routed_scaling_factor", 1.0))
-                if scaling != 1.0:
-                    gathered = gathered * scaling
+                raw_scaling = getattr(self.gate, "routed_scaling_factor", None)
+                if raw_scaling is not None and not isinstance(raw_scaling, bool):
+                    scaling = float(raw_scaling)
+                    if scaling != 1.0:
+                        gathered = gathered * scaling
                 topk_weights = gathered.to(dtype=topk_weights.dtype).view_as(topk_weights)
         return topk_weights, replayed_idx
 
@@ -162,11 +166,13 @@ class FusedHunyuanMoE(nn.Module):
         if use_overlap:
             main_stream = torch.cuda.current_stream(hidden_states.device)
             side_stream = _get_shared_expert_stream(hidden_states.device)
-            side_stream.wait_stream(main_stream)
+            fork_event = torch.cuda.Event()
+            fork_event.record(main_stream)
+            side_stream.wait_event(fork_event)
             with torch.cuda.stream(side_stream):
-                hidden_states.record_stream(side_stream)
                 shared = self.shared_mlp(hidden_states)  # type: ignore[misc]
-                shared.record_stream(main_stream)
+                join_event = torch.cuda.Event()
+                join_event.record(side_stream)
         else:
             shared = self.shared_mlp(hidden_states) if self.shared_mlp is not None else None
 
@@ -181,7 +187,7 @@ class FusedHunyuanMoE(nn.Module):
         ).view(bsz, seq, hidden)
 
         if use_overlap:
-            torch.cuda.current_stream(hidden_states.device).wait_stream(side_stream)
+            main_stream.wait_event(join_event)
 
         return y + shared if shared is not None else y
 
