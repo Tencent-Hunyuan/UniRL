@@ -152,15 +152,19 @@ class RolloutPool:
         self._thread = threading.Thread(target=self._progress, name="rollout-pool", daemon=True)
         self._thread.start()
 
+    def _validate_tasks_token_budget(self, tasks: List["Sample"]) -> None:
+        if self._max_inflight_tokens is None:
+            return
+        for task in tasks:
+            est_tokens = _estimate_task_tokens(task)
+            if est_tokens > self._max_inflight_tokens:
+                raise ValueError(
+                    f"RolloutPool task estimated tokens ({est_tokens}) exceeds "
+                    f"max_inflight_tokens ({self._max_inflight_tokens})"
+                )
+
     def add(self, tasks: List["Sample"]) -> None:
-        if self._max_inflight_tokens is not None:
-            for task in tasks:
-                est_tokens = _estimate_task_tokens(task)
-                if est_tokens > self._max_inflight_tokens:
-                    raise ValueError(
-                        f"RolloutPool task estimated tokens ({est_tokens}) exceeds "
-                        f"max_inflight_tokens ({self._max_inflight_tokens})"
-                    )
+        self._validate_tasks_token_budget(tasks)
         with self._condition:
             self._raise_if_unavailable()
             for task in tasks:
@@ -201,6 +205,7 @@ class RolloutPool:
 
     def run_to_completion(self, tasks: List["Sample"]) -> List[_PendingUnit]:
         """Run an isolated task prefix to completion while the pool is otherwise idle."""
+        self._validate_tasks_token_budget(tasks)
         with self._condition:
             self._raise_if_unavailable()
             if self._queue or self._running or self._completed or any(self._reserved):
