@@ -10,9 +10,11 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ### Security — bound request-body and image-decode memory (#710)
 
-- `/score` (both `server.py` and `direct_server.py`) rejects declared
-  `Content-Length` above `wire.MAX_REQUEST_BYTES` (64 MB) with 413 before JSON
-  parsing (`wire.add_body_size_limit`, registered on both apps).
+- `/score` (both `server.py` and `direct_server.py`) rejects request bodies
+  above `wire.MAX_REQUEST_BYTES` (64 MB) with 413 before JSON parsing
+  (`wire.add_body_size_limit`, registered on both apps): oversize declared
+  `Content-Length` is rejected up front, and streamed/chunked bodies are
+  capped mid-read and rejected once they exceed the limit.
 - `wire.decode_image` / `request_to_item` cap each `image_b64` turn at
   `wire.MAX_IMAGE_PIXELS` (4096x4096), checked from the image header before
   `.convert("RGB")` materialises the pixel buffer; conversion failures are

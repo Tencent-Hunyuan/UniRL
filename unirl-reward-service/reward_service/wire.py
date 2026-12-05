@@ -11,6 +11,7 @@ from fastapi import FastAPI, HTTPException
 from PIL import Image
 from starlette.requests import Request
 from starlette.responses import JSONResponse
+from starlette.types import Message
 
 from reward_service.schemas import HistoryTurn, RewardRequest
 from reward_service.scorers import ScoreItem
@@ -60,22 +61,34 @@ def decode_image(image_b64: str, *, budget: ImageBudget | None = None) -> Image.
 
 
 def add_body_size_limit(app: FastAPI, max_bytes: int = MAX_REQUEST_BYTES) -> None:
-    """Reject declared request bodies above ``max_bytes`` before JSON parsing."""
+    """Reject request bodies above ``max_bytes`` with 413 before JSON parsing, including chunked bodies."""
 
     @app.middleware("http")
     async def _reject_oversize(request: Request, call_next):
         declared = request.headers.get("content-length")
         if declared is not None:
             try:
-                length = int(declared)
+                if int(declared) > max_bytes:
+                    return _too_large(max_bytes)
             except ValueError:
-                length = 0
-            if length > max_bytes:
-                return JSONResponse(
-                    status_code=413,
-                    content={"detail": f"request body exceeds {max_bytes} bytes"},
-                )
+                pass
+        received = bytearray()
+        async for chunk in request.stream():
+            received.extend(chunk)
+            if len(received) > max_bytes:
+                return _too_large(max_bytes)
+        body = bytes(received)
+
+        async def replay_receive() -> Message:
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        request._body = body
+        request._receive = replay_receive
         return await call_next(request)
+
+
+def _too_large(max_bytes: int) -> JSONResponse:
+    return JSONResponse(status_code=413, content={"detail": f"request body exceeds {max_bytes} bytes"})
 
 
 def resolve_video(turn: HistoryTurn) -> bytes | str | None:
