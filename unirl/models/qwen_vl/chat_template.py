@@ -151,6 +151,25 @@ class QwenVLChatTemplateStage:
             )
         return tokenize_agent_target(record, tokenizer=self.bundle.tokenizer, enable_thinking=False)
 
+    def _check_sample_images(
+        self, row: int, ids: torch.Tensor, pixel_values: Optional[torch.Tensor], grid: Optional[torch.Tensor]
+    ) -> None:
+        """Raise when a row's image tokens, grid patches and pixel rows disagree or its pixels are non-finite (CPU)."""
+        if (pixel_values is None) != (grid is None):
+            raise ValueError(f"QwenVLChatTemplateStage.embed: row {row} has only one of pixel_values / image_grid_thw")
+        config = self.bundle.transformer.config
+        merge = config.vision_config.spatial_merge_size**2
+        n_tokens = int((ids == config.image_token_id).sum())
+        n_patches = 0 if grid is None else int(grid.long().prod(dim=-1).sum())
+        n_pixel_rows = 0 if pixel_values is None else int(pixel_values.shape[0])
+        if n_tokens * merge != n_patches or n_pixel_rows != n_patches:
+            raise ValueError(
+                f"QwenVLChatTemplateStage.embed: row {row} has {n_tokens} image tokens, {n_patches} grid patches "
+                f"(-> {n_patches // merge} tokens) and {n_pixel_rows} pixel_values rows"
+            )
+        if pixel_values is not None and not bool(torch.isfinite(pixel_values).all()):
+            raise ValueError(f"QwenVLChatTemplateStage.embed: row {row} pixel_values has non-finite entries")
+
     def _pack_conditions(self, per_sample_inputs: List[Any], *, truncate: bool) -> QwenVLARConditions:
         """Right-pad per-sample processor outputs into batched AR conditions."""
         device = self.bundle.device
@@ -193,9 +212,10 @@ class QwenVLChatTemplateStage:
 
         pixel_values: List[Optional[torch.Tensor]] = []
         image_grid_thw: List[Optional[torch.Tensor]] = []
-        for inp in per_sample_inputs:
+        for i, inp in enumerate(per_sample_inputs):
             pv = inp["pixel_values"] if "pixel_values" in inp else None
             igt = inp["image_grid_thw"] if "image_grid_thw" in inp else None
+            self._check_sample_images(i, inp["input_ids"].squeeze(0)[:max_len], pv, igt)
             pixel_values.append(pv.to(device=device, dtype=dtype) if pv is not None else None)
             image_grid_thw.append(igt.to(device=device) if igt is not None else None)
 
