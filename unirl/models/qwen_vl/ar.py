@@ -136,8 +136,8 @@ class QwenVLARStage(ARStage[QwenVLARConditions]):
             raise ValueError(
                 f"QwenVLARStage.replay: {int(segment.lengths.shape[0])} response rows for {batch_size} prompts"
             )
-        pvs = conditions.pixel_values or [None] * batch_size
-        grids = conditions.image_grid_thw or [None] * batch_size
+        pvs = conditions.pixel_values if conditions.pixel_values is not None else [None] * batch_size
+        grids = conditions.image_grid_thw if conditions.image_grid_thw is not None else [None] * batch_size
         if len(pvs) != batch_size or len(grids) != batch_size:
             raise ValueError(
                 f"QwenVLARStage.replay: {len(pvs)} pixel_values / {len(grids)} image_grid_thw rows for {batch_size} prompts"
