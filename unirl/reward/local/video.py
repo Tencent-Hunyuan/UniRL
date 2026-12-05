@@ -110,7 +110,7 @@ class VideoRewardScorer(RewardBackend):
                         chunk_orig.append(orig_text)
                     if gen_text is not None:
                         chunk_gen.append(gen_text)
-                    if meta_item is not None:
+                    if request.metadata is not None:
                         chunk_meta.append(meta_item)
                     if len(chunk_frames) >= chunk_limit:
                         _flush_chunk()
