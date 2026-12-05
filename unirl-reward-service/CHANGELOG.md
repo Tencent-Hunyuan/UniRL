@@ -8,6 +8,17 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ## [Unreleased]
 
+### Added (2026-12-01) — upstream MIT licenses for the vendored scorer subsets
+
+- **`_videoalign/LICENSE` and `_editreward/LICENSE`** vendored verbatim from
+  their upstream repos (`KwaiVGI/VideoAlign`, Copyright (c) 2025 Kling Team,
+  Kuaishou Technology; `TIGER-AI-Lab/EditReward`, Copyright (c) 2025 TIGER Lab).
+  Both subsets are MIT, which requires the copyright notice to travel with every
+  distributed copy, and neither upstream carries per-file headers — so without
+  the license text beside the sources the notice was lost. `pyproject.toml`
+  declares both as package data so wheels carry them too, and each subset's
+  provenance docstring now names its license and copyright holder.
+
 ### Changed (2026-05-31) — cross-repo reward calling contract (with UniRL)
 
 - **Failure contract made explicit.** `BaseScorer.score` docstring now defines
