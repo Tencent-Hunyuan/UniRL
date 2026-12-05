@@ -153,6 +153,14 @@ class RolloutPool:
         self._thread.start()
 
     def add(self, tasks: List["Sample"]) -> None:
+        if self._max_inflight_tokens is not None:
+            for task in tasks:
+                est_tokens = _estimate_task_tokens(task)
+                if est_tokens > self._max_inflight_tokens:
+                    raise ValueError(
+                        f"RolloutPool task estimated tokens ({est_tokens}) exceeds "
+                        f"max_inflight_tokens ({self._max_inflight_tokens})"
+                    )
         with self._condition:
             self._raise_if_unavailable()
             for task in tasks:
@@ -500,16 +508,8 @@ class RolloutPool:
                     kv_usages=kv_usages,
                 )
                 if index is None:
-                    if (
-                        self._max_inflight_tokens is not None
-                        and est_tokens > self._max_inflight_tokens
-                        and all(w_load == 0 for w_load in load)
-                    ):
-                        # Avoid permanently starving an oversized single task on a completely idle pool.
-                        index = max(range(len(self._launchers)), key=lambda i: self._capacities[i])
-                    else:
-                        deferred.append((sequence, task))
-                        continue
+                    deferred.append((sequence, task))
+                    continue
                 plan.append((sequence, index, task, root_id, est_tokens))
                 self._reserved[index] += 1
                 self._reserved_tokens[index] += est_tokens
@@ -526,15 +526,25 @@ class RolloutPool:
             if all(load[i] >= self._capacities[i] for i in range(len(self._launchers))):
                 break
             sequence, task = self._queue.popleft()
-            root_id = _single_root_id(task) if self._affinity_policy == "group_packing" else None
+            root_id = _single_root_id(task)
             if self._affinity_policy == "group_packing" and self._is_stagger_held(root_id, now):
                 self._stagger_holds += 1
+                deferred_gp.append((sequence, task))
+                continue
+            est_tokens = _estimate_task_tokens(task)
+            eligible = [
+                i
+                for i in range(len(self._launchers))
+                if load[i] < self._capacities[i]
+                and (self._max_inflight_tokens is None or tok_load[i] + est_tokens <= self._max_inflight_tokens)
+            ]
+            if not eligible:
                 deferred_gp.append((sequence, task))
                 continue
             index: Optional[int] = None
             if self._affinity_policy == "group_packing" and root_id is not None:
                 primary = self._leader_primary_worker.get(root_id)
-                if primary is not None and load[primary] < self._capacities[primary]:
+                if primary is not None and primary in eligible:
                     min_load = min(load)
                     balanced = (
                         self._balance_rel_threshold is None
@@ -544,12 +554,8 @@ class RolloutPool:
                     if balanced:
                         index = primary
             if index is None:
-                index = max(range(len(self._launchers)), key=lambda i: self._capacities[i] - load[i])
+                index = max(eligible, key=lambda i: self._capacities[i] - load[i])
             avail = self._capacities[index] - load[index]
-            if avail <= 0:
-                deferred_gp.append((sequence, task))
-                break
-            est_tokens = _estimate_task_tokens(task)
             plan.append((sequence, index, task, root_id, est_tokens))
             self._reserved[index] += 1
             self._reserved_tokens[index] += est_tokens
@@ -558,12 +564,16 @@ class RolloutPool:
             avail -= 1
             self._record_dispatch(index, task, root_id, now)
             while (
-                avail > 0
+                self._affinity_policy == "group_packing"
+                and avail > 0
                 and self._queue
                 and root_id is not None
                 and _single_root_id(self._queue[0][1]) == root_id
                 and not self._is_stagger_held(root_id, now)
             ):
+                next_tokens = _estimate_task_tokens(self._queue[0][1])
+                if self._max_inflight_tokens is not None and tok_load[index] + next_tokens > self._max_inflight_tokens:
+                    break
                 if self._balance_rel_threshold is not None:
                     min_load = min(load)
                     if load[index] - min_load >= self._balance_abs_threshold and load[
@@ -571,12 +581,11 @@ class RolloutPool:
                     ] > self._balance_rel_threshold * max(1, min_load):
                         break
                 sequence, task = self._queue.popleft()
-                est_tokens = _estimate_task_tokens(task)
-                plan.append((sequence, index, task, root_id, est_tokens))
+                plan.append((sequence, index, task, root_id, next_tokens))
                 self._reserved[index] += 1
-                self._reserved_tokens[index] += est_tokens
+                self._reserved_tokens[index] += next_tokens
                 load[index] += 1
-                tok_load[index] += est_tokens
+                tok_load[index] += next_tokens
                 avail -= 1
                 self._record_dispatch(index, task, root_id, now)
         if deferred_gp:
