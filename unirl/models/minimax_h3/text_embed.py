@@ -21,7 +21,7 @@ from unirl.types.conditions import TextEmbedCondition
 from unirl.types.primitives import Texts
 from unirl.utils.run_id import resolve_run_id
 
-from .vendor import MINIMAX_H3_TEXT_ENCODER_LAYER
+from .config import MINIMAX_H3_TEXT_ENCODER_LAYER
 
 if TYPE_CHECKING:
     from .bundle import MiniMaxH3Bundle

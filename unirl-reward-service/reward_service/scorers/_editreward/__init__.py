@@ -16,6 +16,9 @@ Upstream files → vendored:
   - dataset/prompts.py           → prompts.py
   - dataset/data_collator_qwen_edit.py → (inlined prompt strings)
   - dataset/utils.py             → vision_process.py
+
+Licensed under the MIT License, Copyright (c) 2025 TIGER Lab; the upstream
+license text is vendored verbatim beside this file as ``LICENSE``.
 """
 
 from reward_service.scorers._editreward.inferencer import EditRewardInferencer
