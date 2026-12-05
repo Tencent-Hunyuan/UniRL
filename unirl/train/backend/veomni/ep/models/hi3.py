@@ -148,14 +148,8 @@ class FusedHunyuanMoE(nn.Module):
             if scores is not None:
                 flat_idx = replayed_idx.reshape(scores.shape[0], -1).long()
                 gathered = scores.gather(1, flat_idx)
-                # HI3 easy_topk normalizes top-k softmax weights to sum to 1; keep explicit norm_topk_prob=False opt-out.
-                if getattr(self.gate, "norm_topk_prob", scoring_func != "sigmoid"):
-                    gathered = gathered / gathered.sum(dim=-1, keepdim=True).clamp_min(1e-20)
-                raw_scaling = getattr(self.gate, "routed_scaling_factor", None)
-                if raw_scaling is not None and not isinstance(raw_scaling, bool):
-                    scaling = float(raw_scaling)
-                    if scaling != 1.0:
-                        gathered = gathered * scaling
+                # Match upstream HI3 easy_topk unconditionally: always normalize with 1e-8 clamp, no routed_scaling_factor.
+                gathered = gathered / gathered.sum(dim=-1, keepdim=True).clamp_min(1e-8)
                 topk_weights = gathered.to(dtype=topk_weights.dtype).view_as(topk_weights)
         return topk_weights, replayed_idx
 
