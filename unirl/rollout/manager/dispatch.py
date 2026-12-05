@@ -380,7 +380,7 @@ class RolloutPool:
                         continue
                     self._running.remove(unit)
                     self._running_tokens[unit.launcher] = max(0, self._running_tokens[unit.launcher] - unit.est_tokens)
-                    if unit.root_id is not None:
+                    if unit.root_id is not None and unit.root_id in self._root_launchers:
                         self._leader_completed.add(unit.root_id)
                     self._completed.append(unit)
                     self._completed_tasks_total += 1
