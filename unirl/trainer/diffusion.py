@@ -1271,29 +1271,31 @@ class DiffusionTrainer(BaseTrainer):
         num_rollouts = int(num_rollouts)
         save_interval = int(save_interval)
         interval = max(1, int(weight_sync_interval))
-        start_rollout = self.maybe_load_checkpoint(load_dir, num_rollouts=num_rollouts)
-        resumed = bool(load_dir)
-        # A window is ONE train_track call, so checkpoints can never split it;
-        # cadences are checked at window ends and must land on them to fire.
-        acc = self.accumulate_rollouts
-        if acc > 1:
-            if num_rollouts % acc:
-                raise ValueError(
-                    f"num_rollouts={num_rollouts} is not a multiple of accumulate_rollouts={acc}: "
-                    "the MOPD protocol steps once per FULL task cycle."
-                )
-            if save_interval > 0 and save_interval % acc:
-                raise ValueError(
-                    f"save_interval={save_interval} is not a multiple of accumulate_rollouts={acc}: "
-                    "checkpoints are written between windows, so this cadence would never fire."
-                )
-        if type(self.data_source) is MultimodalRLDataSource:
-            self.data_source.skip_batches(start_rollout)
-        else:
-            for _ in range(start_rollout):
-                self.data_source.get_samples(self.batch_size)
-        self._init_wandb(num_rollouts=num_rollouts)
+        wandb_started = False
         try:
+            start_rollout = self.maybe_load_checkpoint(load_dir, num_rollouts=num_rollouts)
+            resumed = bool(load_dir)
+            # A window is ONE train_track call, so checkpoints can never split it;
+            # cadences are checked at window ends and must land on them to fire.
+            acc = self.accumulate_rollouts
+            if acc > 1:
+                if num_rollouts % acc:
+                    raise ValueError(
+                        f"num_rollouts={num_rollouts} is not a multiple of accumulate_rollouts={acc}: "
+                        "the MOPD protocol steps once per FULL task cycle."
+                    )
+                if save_interval > 0 and save_interval % acc:
+                    raise ValueError(
+                        f"save_interval={save_interval} is not a multiple of accumulate_rollouts={acc}: "
+                        "checkpoints are written between windows, so this cadence would never fire."
+                    )
+            if type(self.data_source) is MultimodalRLDataSource:
+                self.data_source.skip_batches(start_rollout)
+            else:
+                for _ in range(start_rollout):
+                    self.data_source.get_samples(self.batch_size)
+            wandb_started = True
+            self._init_wandb(num_rollouts=num_rollouts)
             if self.eval_interval > 0:
                 self.evaluate(start_rollout)
             for window_start in range(start_rollout, num_rollouts, acc):
@@ -1312,4 +1314,11 @@ class DiffusionTrainer(BaseTrainer):
                     final_id, num_rollouts, save_interval=save_interval, save_dir=save_dir, save_mode=save_mode
                 )
         finally:
-            self._finish_wandb()
+            cleanup_steps: List[Tuple[str, Callable[[], None]]] = []
+            algorithm_shutdown = getattr(self.algorithm, "shutdown", None)
+            if callable(algorithm_shutdown):
+                cleanup_steps.append(("algorithm", algorithm_shutdown))
+            if wandb_started:
+                cleanup_steps.append(("wandb", self._finish_wandb))
+            if cleanup_steps:
+                _run_cleanup_steps(cleanup_steps)
