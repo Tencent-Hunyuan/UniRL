@@ -15,20 +15,18 @@ from torch import nn
 ReplayMode = Literal["record", "replay"]
 
 
-def _is_in_checkpoint_recompute() -> bool:
-    """Detect whether execution is inside ``torch.utils.checkpoint`` backward recomputation."""
+def _checkpoint_context() -> Literal["none", "forward", "recompute"]:
+    """Classify execution as normal, ``torch.utils.checkpoint`` forward, or backward recomputation."""
     frame = sys._getframe(1)
     while frame is not None:
         code = frame.f_code
-        if "checkpoint" in code.co_filename and code.co_name in (
-            "recompute_fn",
-            "backward",
-            "unpack",
-            "_recompute",
-        ):
-            return True
+        if "checkpoint" in code.co_filename:
+            if code.co_name in ("recompute_fn", "backward", "unpack", "_recompute"):
+                return "recompute"
+            if code.co_name in ("_checkpoint_without_reentrant_generator", "_checkpoint_impl", "checkpoint", "forward"):
+                return "forward"
         frame = frame.f_back
-    return False
+    return "none"
 
 
 def _upstream():
@@ -119,9 +117,9 @@ class MoERouterReplayController:
     ) -> torch.Tensor:
         """Duck-typed callback invoked by ``maybe_replay_indices`` in MoE layers."""
         mod_id = id(module)
-        in_recompute = _is_in_checkpoint_recompute()
+        ckpt_ctx = _checkpoint_context()
         if self.mode == "record":
-            if in_recompute:
+            if ckpt_ctx == "recompute":
                 return top_indices
             if mod_id not in self._records:
                 self._records[mod_id] = []
@@ -140,7 +138,7 @@ class MoERouterReplayController:
         bucket = self._records.get(mod_id)
         if not bucket:
             return top_indices
-        if in_recompute:
+        if ckpt_ctx == "recompute":
             stack = self._recompute_stack.get(mod_id)
             idx = stack.pop() if stack else self._last_fwd_idx.get(mod_id, 0)
         else:
@@ -148,7 +146,14 @@ class MoERouterReplayController:
             idx = cursor % len(bucket)
             self._cursors[mod_id] = cursor + 1
             self._last_fwd_idx[mod_id] = idx
-            self._recompute_stack.setdefault(mod_id, []).append(idx)
+            if ckpt_ctx == "forward":
+                pending = self._recompute_stack.setdefault(mod_id, [])
+                if pending:
+                    raise RuntimeError(
+                        f"MoERouterReplayController: overlapping checkpointed forward on router id={mod_id} "
+                        "before the prior checkpoint backward recomputation completed."
+                    )
+                pending.append(idx)
         target = bucket[idx]
         if target.shape != top_indices.shape:
             raise RuntimeError(
