@@ -130,7 +130,8 @@ class ARTrainer(BaseTrainer):
                 raise ValueError("Every teacher must be declared in backend.lora_cfg.frozen_adapters.")
             if data_source_cfg.args.run.get("seed") is None or rollout_cfg.get("seed") is None:
                 raise ValueError("Multi-teacher resume requires data-source and rollout seeds.")
-            if algorithm_cfg["sampling_temperature"] != build_sampling_dict(sampling_cfg)["ar"].temperature:
+            sampling_dict = build_sampling_dict(sampling_cfg)
+            if algorithm_cfg["sampling_temperature"] != sampling_dict["ar"].temperature:
                 raise ValueError("Teacher replay and student sampling temperatures must match.")
             self._teacher_cycle = {
                 "teachers": dict(teachers),
@@ -141,6 +142,7 @@ class ARTrainer(BaseTrainer):
                 "data_seed": data_source_cfg.args.run.seed,
                 "rollout_seed": rollout_cfg.seed,
                 "forward_batch_size": rollout_cfg.get("forward_batch_size"),
+                "samples_per_prompt": total_samples_per_prompt(sampling_dict),
                 "batch_size": batch_size,
                 "prompts_per_rollout": int(data_source_cfg.args.algorithm.prompts_per_rollout),
                 "num_devices": cfg.num_devices,
