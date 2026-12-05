@@ -11,12 +11,12 @@ import torch
 
 from unirl.distributed.group.remote import Remote
 from unirl.types.loss_agg import LossAggMode, parse_loss_agg_mode
+from unirl.types.segments.text import TextSegment
 
 if TYPE_CHECKING:
     from unirl.types.conditions import Condition
     from unirl.types.sample import Part
     from unirl.types.segments.base import Segment
-    from unirl.types.segments.text import TextSegment
 
 
 def typed_conditions(
@@ -81,14 +81,12 @@ def gather_sde_field(
 
 
 def select_active_tokens(mask: Optional[torch.Tensor], *tensors: torch.Tensor) -> Tuple[torch.Tensor, ...]:
-    """Detached ``loss_mask``-active elements for metrics; all elements when none are active (``max`` never empty)."""
+    """Select detached ``loss_mask``-active elements for metrics."""
     detached = tuple(t.detach() for t in tensors)
     if mask is None:
         return detached
-    active = mask.to(device=detached[0].device) > 0
-    if not bool(active.any()):
-        return detached
-    return tuple(t[active] for t in detached)
+    indices = (mask.to(device=detached[0].device) > 0).nonzero(as_tuple=True)[0]
+    return tuple(t.index_select(0, indices) for t in detached)
 
 
 def aggregate_token_losses(
@@ -139,6 +137,8 @@ def rollout_replay_logp_absdiff(
     """Per-token |Δlogp| between rollout and replay — AR train-rollout drift gauge."""
     with torch.no_grad():
         new_logp, old_logp = select_active_tokens(mask, new_logp, old_logp)
+        if new_logp.numel() == 0:
+            return {}
         absdiff = (new_logp - old_logp).abs()
     return {
         "rollout_replay_logp_absdiff_mean": float(absdiff.mean()),
@@ -154,6 +154,8 @@ def rollout_replay_k3(
     """Per-token K3 KL estimator between rollout and replay log-probs."""
     with torch.no_grad():
         new_logp, old_logp = select_active_tokens(mask, new_logp, old_logp)
+        if new_logp.numel() == 0:
+            return {}
         log_r = (new_logp.float() - old_logp.float()).clamp(min=-20.0, max=20.0)
         k3 = torch.expm1(log_r) - log_r
         out = {
@@ -195,6 +197,8 @@ def grpo_clip_loss(
     loss_per_elem = torch.maximum(unclipped, clipped)
 
     ratio, log_diff = select_active_tokens(mask, ratio, log_diff)
+    if ratio.numel() == 0:
+        return loss_per_elem, {}
     if ratio.numel() > 1:
         ratio_std = ratio.std()
     else:
@@ -334,6 +338,14 @@ def require_replay_anchor_for_batched_replay(stage: Any, old_logp_source: str, *
 
 
 @dataclass(frozen=True)
+class LossNorm:
+    """One update's loss denominator for one track; see ``train/readme.md`` Gotchas."""
+
+    denominator: float  # DP-global loss units over the update
+    grad_world: int  # ranks FSDP averages gradients over
+
+
+@dataclass(frozen=True)
 class AlgorithmStepResult:
     """Result of one micro-step under the stage-driven contract."""
 
@@ -341,6 +353,15 @@ class AlgorithmStepResult:
     metrics: Mapping[str, Any]
     num_steps_or_tokens: int
     has_backward: bool
+
+
+def zero_loss_backward(log_probs: torch.Tensor, values: Optional[torch.Tensor] = None) -> AlgorithmStepResult:
+    """Backpropagate zero through AR replay outputs for a fully masked micro."""
+    loss = log_probs[:0].sum()
+    if values is not None:
+        loss = loss + values[:0].sum()
+    loss.backward()
+    return AlgorithmStepResult(loss=0.0, metrics={}, num_steps_or_tokens=0, has_backward=True)
 
 
 class BaseAlgorithmConfig(ABC):
@@ -354,8 +375,10 @@ class StageAlgorithm(Remote, ABC):
     supports_multi_update: bool = False
     requires_backend: bool = False
     requires_advantages: bool = True
+    requires_per_sample_sde_index: bool = False
     recomputes_anchor: bool = False
     anchor_fields: Tuple[str, ...] = ()
+    loss_agg_mode: Optional[str] = None  # LossAggMode value; None = no AR token reduction
 
     def prepare_segment(
         self,
@@ -369,6 +392,28 @@ class StageAlgorithm(Remote, ABC):
     def prepare_part(self, part: "Part") -> "Part":
         """Optional post-anchor hook over the complete arranged worker shard."""
         return part
+
+    def loss_units(self, part: "Part") -> Optional[torch.Tensor]:
+        """Per-row loss units ``[rows]`` (valid tokens under ``token-mean``); ``None`` = one per row (sample share)."""
+        if self.loss_agg_mode != LossAggMode.TOKEN_MEAN:
+            return None
+        owner = type(self).__name__
+        segment = part.segment
+        if not isinstance(segment, TextSegment):
+            raise ValueError(
+                f"{owner}: loss_agg_mode='token-mean' requires a TextSegment; got {type(segment).__name__}."
+            )
+        cu = segment.cu_seqlens
+        loss_mask = segment.loss_mask
+        if loss_mask is not None and cu is not None:
+            csum = torch.nn.functional.pad(loss_mask.cumsum(0, dtype=torch.float64), (1, 0))
+            return csum[cu[1:]] - csum[cu[:-1]]
+        if segment.lengths is not None:
+            return segment.lengths
+        raise ValueError(
+            f"{owner}: loss_agg_mode='token-mean' requires a packed segment "
+            "(cu_seqlens/lengths) — build it via TextSegment.pack(...)."
+        )
 
     @abstractmethod
     def compute_loss_and_backward(
@@ -387,6 +432,7 @@ class StageAlgorithm(Remote, ABC):
 __all__ = [
     "AlgorithmStepResult",
     "BaseAlgorithmConfig",
+    "LossNorm",
     "StageAlgorithm",
     "aggregate_token_losses",
     "gather_sde_field",
@@ -404,4 +450,5 @@ __all__ = [
     "slice_step_chunks",
     "transition_sigma",
     "typed_conditions",
+    "zero_loss_backward",
 ]

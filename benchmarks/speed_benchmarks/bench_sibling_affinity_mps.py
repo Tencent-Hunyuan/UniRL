@@ -355,21 +355,6 @@ def main() -> None:
                     "kv_usage_fn": kv_usage_fn,
                 },
             ),
-            (
-                "v4_kv_replicated_steal",
-                {
-                    "affinity_policy": "cache_aware_scored",
-                    "stagger_leader_prefill": True,
-                    "leader_stagger_ms": args.leader_stagger_ms,
-                    "balance_rel_threshold": 2.0,
-                    "balance_abs_threshold": 6,
-                    "max_inflight_tokens": 16384,
-                    "worker_node_ids": worker_node_ids,
-                    "kv_usage_fn": kv_usage_fn,
-                    "kv_replication": "hicache_l2",
-                    "enable_work_stealing": True,
-                },
-            ),
         ]
         reports = [
             _run_policy(
