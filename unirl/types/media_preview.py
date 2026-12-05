@@ -130,7 +130,7 @@ def build_media_preview_for_part(
     if isinstance(decoded, Images):
         from unirl.utils.media import hstack_pils, tensor_frame_to_pil
 
-        per_sample = decoded.slice(0, min(limit, len(decoded))).to_list()
+        per_sample = decoded.to_list()[:limit]
         if not per_sample:
             return None
         input_pixels: Optional[List[Any]] = None
@@ -148,7 +148,7 @@ def build_media_preview_for_part(
                 images.append(out_pil)
             selected_indices.append(idx)
     elif isinstance(decoded, Videos):
-        per_sample = decoded.slice(0, min(limit, len(decoded))).to_list()
+        per_sample = decoded.to_list()[:limit]
         for idx, video in enumerate(per_sample):
             frames = video.frames
             if frames.dim() != 4:
