@@ -46,7 +46,7 @@ listed scorer classes directly with Hydra `_target_`.
 | `mc_exact_match` | text + metadata | Multiple-choice answer match against `metadata.answer`; rows without it score 0 rather than raising. |
 | `clap` | generated audio/video | CLAP prompt-audio alignment for T2AV output; requires the generated audio and its sample rate. |
 | `imagebind` | generated audio/video | ImageBind audio/video/text alignment; noncommercial upstream license. `RewardService` rejects it for training unless `mode` is `text_video` or `all` with a positive `text_video` weight (override with `require_prompt_video: false`). |
-| `composite` | image, video, or text (one kind) | Aggregates a panel of inner backends, local or remote, with optional score-only `monitors`; a video panel is rejected when a prompt-video-capable training scorer exists and none has positive weight. |
+| `composite` | image, video, or text (one kind) | Aggregates a panel of inner backends, local or remote, with optional score-only `monitors`; a video panel reports prompt-video coverage only through a contributing training scorer (see Gotchas). |
 | `per_domain` | image + metadata | Routes rows by `metadata.domain` to configured inner scorers. |
 
 `MathVerifyRewardScorer` (`math_verify`) and `LLMJudgeRewardScorer`
@@ -284,3 +284,12 @@ new remote reward needs no UniRL code — add it to the server and list its name
   `mode: audio_video`, which scores generated audio against generated video and is
   maximised by collapsing both. `eval_rewards` suites are exempt, so such a score
   can still be measured there; set `require_prompt_video: false` to train on it anyway.
+- **A video `CompositeRewardScorer` covers prompt-video only through a training scorer that
+  contributes to the reward and itself covers it.** Under `weighted_sum` / `linear_sum` a scorer
+  contributes when its weight is `> 0` (none do under `weighted_sum` with a weight total `<= 0`,
+  where the reward is a constant `0.0`); under `mean` / `min` / `max` every training scorer
+  contributes, because those methods ignore `weights`. A monitor never counts. A panel that
+  holds a prompt-video-capable training scorer but no coverage is rejected at construction. A
+  panel with no capable training scorer (for example `clap` alone) constructs and reports
+  `covers_prompt_video() == False`, so `RewardService` rejects it for training and a parent
+  composite does not treat it as coverage.

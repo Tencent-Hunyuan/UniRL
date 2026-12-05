@@ -49,24 +49,31 @@ class CompositeRewardScorer(RewardBackend):
             raise ValueError(f"CompositeRewardScorer: inner backends must consume one input kind; got {kinds}.")
         self.input_kind = next(iter(kinds.values()))
 
+        contributing = [  # mean / min / max ignore the configured weights
+            name
+            for name in config.scorers
+            if config.aggregation_method in ("mean", "min", "max") or self.weights[name] > 0.0
+        ]
+        if config.aggregation_method == "weighted_sum" and sum(self.weights.values()) <= 0.0:
+            contributing = []  # aggregate_panel returns a constant 0.0
         coverage = {
             name: scorer.covers_prompt_video()
             for name, scorer in config.scorers.items()
             if isinstance(scorer, PromptVideoReward)
         }
-        if self.input_kind == "video" and coverage:
-            if not any(self.weights[name] > 0.0 and covers for name, covers in coverage.items()):
-                details = ", ".join(
-                    f"{name}(weight={self.weights[name]}, covers_prompt_video={covers})"
-                    for name, covers in coverage.items()
-                )
-                raise ValueError(
-                    "CompositeRewardScorer: no positive-weight training scorer relates the prompt to the video. "
-                    f"Current mix: {details}. "
-                    "Add videopickscore / videoalign, or set scorers.imagebind.config.mode to "
-                    "'text_video' or 'all'. clap and imagebind mode='audio_video' do not cover this, "
-                    "and a monitor does not count."
-                )
+        self._covers_prompt_video = self.input_kind != "video" or any(coverage.get(name) for name in contributing)
+        if coverage and not self._covers_prompt_video:
+            details = ", ".join(
+                f"{name}(weight={self.weights[name]}, covers_prompt_video={covers})"
+                for name, covers in coverage.items()
+            )
+            raise ValueError(
+                "CompositeRewardScorer: no training scorer that contributes to the "
+                f"{config.aggregation_method} reward relates the prompt to the video. Current mix: {details}. "
+                "Add videopickscore / videoalign, or set scorers.imagebind.config.mode to "
+                "'text_video' or 'all'. clap and imagebind mode='audio_video' do not cover this, "
+                "and a monitor does not count."
+            )
 
     def compute_rewards(self, request: RewardRequest) -> RewardResponse:
         start = time.time()
@@ -112,7 +119,7 @@ class CompositeRewardScorer(RewardBackend):
             )
 
     def covers_prompt_video(self) -> bool:
-        return True
+        return self._covers_prompt_video
 
     def load(self) -> None:
         for s in self._backends.values():
