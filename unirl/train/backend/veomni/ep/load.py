@@ -168,7 +168,7 @@ def load_ep_experts(
 
 def register_unsharded_param_hooks(model: nn.Module) -> Dict[str, int]:
     """All-gather sharded weights for root modules called OUTSIDE the FSDP forward."""
-    from torch.distributed.tensor import DTensor
+    from torch.distributed.tensor import DTensor, Partial
 
     # Map id(module) -> (rank_symmetric_version_key, cached_full_parameter)
     full_cache: Dict[int, Tuple[Tuple[torch.device, torch.dtype, Tuple[int, ...], int], nn.Parameter]] = {}
@@ -179,10 +179,11 @@ def register_unsharded_param_hooks(model: nn.Module) -> Dict[str, int]:
         if isinstance(w, DTensor):
             sharded_cache[id(m)] = w
             if w.requires_grad:
-                # Differentiable full_tensor() keeps autograd connected to the DTensor shard;
-                # store directly in _parameters so nn.Module.__getattr__ returns the live Tensor.
+                # Differentiable full_tensor() with Partial("avg") reduces gradients across ranks
+                # matching FSDP2 averaging instead of slicing rank-local gradients.
                 full_cache.pop(id(m), None)
-                m._parameters["weight"] = w.full_tensor()  # type: ignore[assignment]
+                grad_placements = tuple(Partial("avg") for _ in range(w.device_mesh.ndim))
+                m._parameters["weight"] = w.full_tensor(grad_placements=grad_placements)  # type: ignore[assignment]
             else:
                 local_t = w._local_tensor
                 version_key = (local_t.device, local_t.dtype, tuple(local_t.shape), int(local_t._version))

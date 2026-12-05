@@ -123,9 +123,11 @@ def iter_hf_expert_tensors(
     prefix = name.rsplit(".experts.", 1)[0]
 
     if kind == "gate_and_up":
-        unswapped = _swap_gate_up_halves(stacked)
-        for expert in range(int(unswapped.shape[0])):
-            yield f"{prefix}.experts.{expert}.gate_and_up_proj.weight", unswapped[expert].contiguous()
+        for expert in range(int(stacked.shape[0])):
+            yield (
+                f"{prefix}.experts.{expert}.gate_and_up_proj.weight",
+                _swap_gate_up_halves(stacked[expert]).contiguous(),
+            )
     else:
         for expert in range(int(stacked.shape[0])):
             yield f"{prefix}.experts.{expert}.down_proj.weight", stacked[expert].contiguous()
