@@ -40,7 +40,7 @@ stay swappable by `_target_`.
   disjoint `placement` slabs and runs a one-time cross-slab handshake for weight sync.
 - **The Sample-native loop** (`train_step`) is the conductor sequence, one
   rollout per call: `wake_up` → (sync weights, if due) →
-  `rollout.generate(sample)` → (if configured) `reward.score_and_attach(sample)` →
+  `rollout.generate(sample)` → (if configured) `score_and_attach(reward, sample)` →
   (if required) `part.compute_advantages(...)` → drop reward-only decoded media →
   `stack.train_track(...)`. On synchronous `ARTrainer`, `requires_advantages=False`
   algorithms (supervised / teacher-anchored, e.g. the planned AR OPD) may omit the
@@ -101,13 +101,13 @@ The current trainer surface is:
 | `SFTTrainer` | dataset records → one standalone training `Part` | Reuses the RL TrainStack without rollout, reward, or advantages; owns exact epoch/cursor resume and full-set evaluation. |
 | `AsyncARTrainer` | FIFO AR generation batch → one `TrainStack` | Separate train/rollout slabs with resident generation and optimizer-update versioning. The trainer refills immediately after collection so the manager's existing dispatch thread overlaps the next generation with scoring and training, then quiesces before weight sync, eval, or checkpoint. |
 | `AsyncDiffusionTrainer` | FIFO diffusion generation batch → one `TrainStack` | The same update-versioned manager loop for DiT. Requires `max_inflight=1` and resolves and scores each intact batch before launching its replacement, so cross-slab transfer never queues behind fresh generation. |
-| `PETrainer` | `ar` + `diffusion` Parts → two `TrainStack`s | Composed prompt-rewrite/image rollout; image rewards propagate to AR rewrites. `freeze_llm=true` trains and checkpoints diffusion only. |
+| `PETrainer` | `ar` + `diffusion` Parts → two `TrainStack`s | Composed prompt-rewrite/image rollout; image rewards propagate to AR rewrites. `freeze_llm=true` trains and checkpoints diffusion only; `freeze_diffusion=true` trains and checkpoints the rewriter only. The request may carry one source image per prompt, passed to the rewriter and the editor. |
 | `UnifiedModelTrainer` | whole `Sample` → one `UnifiedModelTrainStack` | AR and image losses accumulate into shared-backbone optimizer steps while prompt-tree lineage remains intact during DP scatter. |
 | `AgenticTrainer` | variable-depth `List[Sample]` → concatenated turn `Part` | Colocated barrier multi-turn tool use. It syncs every step, waits for complete groups, scores terminal answers through `RewardService`, and excludes failed trajectories. Overflow trajectories are scored like completed ones; `mask_overflow_loss=true` keeps them in the group baseline but drops their gradient. |
 
 All async variants use the driver-local `RolloutManager`. Batch trainers provide
-one slab-wide launcher and keep completed batches intact; the agentic trainer
-provides one launcher per engine slot and lets the manager assemble root groups.
+one launcher per engine slot and submit individual prompt trees; the agentic
+trainer submits individual trajectories and lets the manager assemble root groups.
 `weight_sync_interval` counts consumed rollout batches between publications;
 `stack.num_updates_per_batch` counts optimizer updates within each batch. They
 are independent; `(weight_sync_interval - 1) * num_updates_per_batch` is the
@@ -228,6 +228,28 @@ publication. **Hard boundaries** — every `eval_interval`, every
 `save_interval`, and the final rollout — admit no carry, and each raises if
 work remains after quiescing.
 
+### Async manager metrics
+
+With W&B enabled, async AR/DiT emits `rollout/async/*` on the one-based
+`rollout/step` axis. Agentic does not emit these keys. Manager tasks map to prompts;
+groups retain their logical unit. See [manager semantics](../rollout/README.md#manager-telemetry).
+
+| Snapshot | Sampling point |
+|---|---|
+| `pre_sync` | After training, before any due quiesce/publication. |
+| `step_end` | After required publication/carry handling and any final-empty check. Metrics are logged before eval/save. |
+
+| Keys relative to `rollout/async/` | Value / unit |
+|---|---|
+| `capacity_prompts` | `pool.capacity_tasks`, in prompts. |
+| `pre_sync_{queued,launch_reserved,running,completed_unrouted}_prompts`, `step_end_queued_prompts` | Pool state, in prompts. |
+| `{pre_sync,step_end}_ready_groups` | Ready logical groups. |
+| `{pre_sync,step_end}_max_ready_lag_updates` | `train_version - oldest_ready_output_version`, in optimizer updates. Omitted without a ready version. `pre_sync` can exceed the budget before filtering against the new version. |
+| `pre_sync_slot_occupancy` | `(running + reserved) / capacity`. Instantaneous scheduler occupancy, not GPU utilization. |
+| `{launched,completed,carried,finished}_prompts_delta`, `dropped_groups_delta` | Manager event deltas since the previous successful drain. May include prefetched work. |
+| `admitted_prompts_delta`, `carry_resubmitted_prompts_delta` | This step's successful new admissions and post-publication carry resubmissions, in prompts. |
+| `admission_{collect,refill}_{capacity,freshness,boundary}_headroom_prompts` | Non-negative capacity, batch-based freshness, and eval/save/final budgets, in prompts. Their minimum is admitted. Sampled before collection and at refill. |
+
 ### Variant constraints
 
 | Constraint | Async AR | Async diffusion |
@@ -271,8 +293,8 @@ flushes shards in the background. The next save/load drains the prior future,
 and every trainer drains the final save before worker teardown.
 
 PE checkpoints use one checkpoint directory per trained side:
-`<save_dir>/checkpoint-<step>/diffusion/` and, unless `freeze_llm=true`,
-`<save_dir>/checkpoint-<step>/ar/`. Each side uses its backend's selected format.
+`<save_dir>/checkpoint-<step>/diffusion/` unless `freeze_diffusion=true` and,
+unless `freeze_llm=true`, `<save_dir>/checkpoint-<step>/ar/`. Each side uses its backend's selected format.
 The driver-owned `trainer_state.json` remains at the common
 `checkpoint-<step>/` level. A normal PE save writes every trained side at the
 same rollout step; resume expects those sibling directories together.
@@ -349,7 +371,11 @@ so EMA decay schedules continue) and resumes the loop from the saved step.
 Synchronous Sample-based trainers continue `training_progress` and
 driver-authored x_T scheduling, fast-forward a deterministically seeded data
 stream, and force the restored weights into a freshly started rollout engine
-when needed. Async AR/diffusion resume reads the backend optimizer count as the
+when needed. On resume, the synchronous diffusion trainer advances the built-in
+`MultimodalRLDataSource` one prompt batch per completed rollout without
+decoding its condition images or videos. Other data sources advance through
+`get_samples` for each completed rollout.
+Async AR/diffusion resume reads the backend optimizer count as the
 train version, fast-forwards the deterministic input stream to the saved
 rollout step, and syncs those restored weights into the fresh engine.
 `AgenticTrainer` uses the same backend optimizer count for its next published
@@ -497,3 +523,39 @@ without driver-authored x_T. `media_log_interval` does not apply
   (it reuses the train model) and for DiffusionNFT (its EMA swap touches the backend around `generate`).
 - **The bundle must be shared, not rebuilt** — the trainer injects one bundle into both
   pipeline and backend; a second `from_config` would silently desync replay. See [`../models/README.md`](../models/README.md).
+- **FlashGRPO assigns one SDE step per prompt, by stratification.** `requires_per_sample_sde_index`
+  makes the trainer put prompt `i` in stratum `i % pool_size`, issue one `generate` per step group
+  *inside a single residency window*, then stamp `segment.sde_index_per_sample` and concatenate the
+  groups into one track. Flash-GRPO wants exactly this granularity: the paper assigns one timestep per
+  prompt with all of that prompt's rollouts sharing it, and asks for stratified assignment so the
+  whole candidate pool is covered each rollout. Per-trajectory timesteps are not required.
+- **The FlashGRPO batch must satisfy `batch_size % (pool_size * rollout dp_size) == 0`.** Each step
+  group is one DP-scattered `generate`, and the handle rejects a call whose root-prompt count is not
+  a multiple of `dp_size`; equal counts per step (stratification) then forces the product to divide
+  the batch. At `batch_size=48` with `dp_size=8` the candidate pool can hold at most 6 steps, so the
+  scheduler's `timestep_fraction` must be narrowed to match. The trainer checks this at startup, once
+  the rollout is built, rather than letting a group of 1-5 prompts reach the handle.
+- **The FlashGRPO groups merge before advantages.** The concatenation must happen before
+  `compute_advantages`, because advantage normalization is batch-wide over the merged track. Each
+  prompt's own rollouts already share one step, so the merged track still compares like with like.
+- **FlashGRPO needs one root group per root row.** The per-prompt step draw indexes
+  `Sample.split()`, the same list `Sample.select` gathers from. `split()` groups by root id,
+  so duplicate root ids or an empty root part yield fewer groups than rows and would silently
+  collapse the whole batch onto one request and one sigma. The trainer compares the two counts
+  and raises instead.
+- **A merged FlashGRPO track's shared fields are not per-sample truth.** `_stamp_sde_index_per_sample`
+  requires the rollout's existing `[before, after, final]` latent slots, normalizes only
+  `segment.indices` / `segment.sde_indices`, and clears `frontier.sampling_params.sde_indices` so
+  `Sample.concat` / `Part.concat` can merge the groups. `sde_index_per_sample` (a `CONCAT` field) is
+  the authoritative per-sample step; `PerSampleStepReplayMixin.replay_per_sample` indexes fixed
+  latent slots `[:, 0]` / `[:, 1]`, not `latents_at()`. The driver preserves latent
+  `TensorRef` handles without fetching or stacking their payloads; only the three
+  shared trajectory indices are hydrated for layout validation.
+- **The SDE candidate pool must not reach the final denoising step.** Step `T-1` stores two trajectory
+  latents where earlier steps store three, and `torch.cat` cannot merge different `K`. The trainer
+  raises at build time rather than failing mid-rollout. Keep the scheduler's `timestep_fraction` end
+  below `(num_inference_steps - 1) / num_inference_steps`.
+- **`rectification_indices` must equal the scheduler's candidate pool.** The per-sample rectification
+  weight normalizes each sample's coefficient by the mean over `rectification_indices` while the step
+  itself is drawn from `sde_candidate_pool()`; the two live in different config blocks, and a mismatch
+  silently rescales the loss. The trainer fails fast instead.
