@@ -456,8 +456,13 @@ class DiffusionOPD(StageAlgorithm):
 
         if teacher_provider is not None:
             self.teacher_provider = teacher_provider
-            self.teacher_provider.setup(stage=self.stage, conditions_cls=self.conditions_cls)
             self.teachers = {}
+            try:
+                self.teacher_provider.setup(stage=self.stage, conditions_cls=self.conditions_cls)
+                self.teacher_provider.assert_isolation(student_model=self._model, optimizer=optimizer)
+            except BaseException as exc:
+                self._teardown_teacher_on_failure(exc)
+                raise
         else:
             self.teacher_provider = FrozenLoraTeacherProvider.from_specs(
                 stage=self.stage,
@@ -466,7 +471,7 @@ class DiffusionOPD(StageAlgorithm):
                 conditions_cls=self.conditions_cls,
             )
             self.teachers = self.teacher_provider.teachers
-        self.teacher_provider.assert_isolation(student_model=self._model, optimizer=optimizer)
+            self.teacher_provider.assert_isolation(student_model=self._model, optimizer=optimizer)
 
         # Set by prepare_part for the per-teacher loss metric of the current rollout.
         self._active_teacher: Optional[str] = None
