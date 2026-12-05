@@ -124,7 +124,7 @@ data_source:
       eval_data_path: ${oc.env:EVAL_DATA_PATH,${oc.env:DATA_PATH}}
       seed: 42
     algorithm:
-      prompts_per_rollout: 16
+      prompts_per_rollout: ${batch_size}
 
 sampling:
   _target_: unirl.types.sampling.ARSamplingParams
