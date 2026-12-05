@@ -109,20 +109,6 @@ class AsyncRolloutTrainerMixin:
         for _ in range(start_rollout):
             self.data_source.get_samples(self.batch_size)
         staleness_budget = self._max_staleness * self._num_updates_per_batch
-        self._init_wandb(
-            num_rollouts=num_rollouts,
-            extra={
-                "max_inflight": self._max_inflight,
-                "max_inflight_prompts": self._max_inflight * self.batch_size,
-                "per_worker_inflight": self._per_worker_inflight,
-                "weight_sync_interval": self._weight_sync_interval,
-                "max_staleness": self._max_staleness,
-                "staleness_budget": staleness_budget,
-                "num_updates_per_batch": self._num_updates_per_batch,
-                **self._async_wandb_extra(),
-            },
-        )
-
         self._next_generation_id = start_rollout
         engine_slots = self.rollout.engine_slots
         launchers = [lambda sample, slot=slot: slot.launch("generate_on_slot", sample) for slot in engine_slots]
@@ -134,15 +120,28 @@ class AsyncRolloutTrainerMixin:
             filter_fn=keep_within_lag(staleness_budget),
         )
 
-        if resumed or self.eval_interval > 0:
-            self._sync_rollout(force=True, require_empty=True)
-        if self.eval_interval > 0:
-            self._boundary_evaluate(start_rollout, initial=True)
-
-        ar_sampling = self.sampling_params.get("ar")
-        trunc_len = ar_sampling.max_new_tokens if ar_sampling is not None else None
-        install_async_phase_timing(self)
         try:
+            self._init_wandb(
+                num_rollouts=num_rollouts,
+                extra={
+                    "max_inflight": self._max_inflight,
+                    "max_inflight_prompts": self._max_inflight * self.batch_size,
+                    "per_worker_inflight": self._per_worker_inflight,
+                    "weight_sync_interval": self._weight_sync_interval,
+                    "max_staleness": self._max_staleness,
+                    "staleness_budget": staleness_budget,
+                    "num_updates_per_batch": self._num_updates_per_batch,
+                    **self._async_wandb_extra(),
+                },
+            )
+            if resumed or self.eval_interval > 0:
+                self._sync_rollout(force=True, require_empty=True)
+            if self.eval_interval > 0:
+                self._boundary_evaluate(start_rollout, initial=True)
+
+            ar_sampling = self.sampling_params.get("ar")
+            trunc_len = ar_sampling.max_new_tokens if ar_sampling is not None else None
+            install_async_phase_timing(self)
             for rollout_id in range(start_rollout, num_rollouts):
                 self._admitted_prompts_delta = 0
                 self._carry_resubmitted_prompts_delta = 0
@@ -181,7 +180,7 @@ class AsyncRolloutTrainerMixin:
                         },
                     )
                     self._reset_transport_buffers()
-                    if self.wandb_logger.enabled:
+                    if self.wandb_logger.scalars_enabled:
                         self._rollout_metrics.update(
                             _rollout_manager_metrics(
                                 self._rollout_manager.snapshot(), train_version=self._train_version, phase="pre_sync"
@@ -206,7 +205,7 @@ class AsyncRolloutTrainerMixin:
                         **{f"{name}_time_s": elapsed for name, elapsed in timing.phases.items()},
                     },
                 )
-                if self.wandb_logger.enabled:
+                if self.wandb_logger.scalars_enabled:
                     snapshot, delta = self._rollout_manager.drain_metrics()
                     self._rollout_metrics.update(
                         _rollout_manager_metrics(snapshot, train_version=self._train_version, phase="step_end")
@@ -377,7 +376,7 @@ class AsyncRolloutTrainerMixin:
                 raise RuntimeError(f"request batch split into {len(prompts)} prompts; expected {self.batch_size}")
             self._rollout_manager.submit(prompts)
             self._admitted_prompts_delta += len(prompts)
-        if self.wandb_logger.enabled:
+        if self.wandb_logger.scalars_enabled:
             self._rollout_metrics.update(
                 {
                     f"async/admission_{phase}_capacity_headroom_prompts": headrooms[0],
