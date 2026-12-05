@@ -25,8 +25,9 @@ def render(summaries: List[Dict]) -> str:
         for r in sorted(rows, key=lambda r: r["ckpt"]):
             cells = [f"{r['metrics'].get(k):.4f}" if r["metrics"].get(k) is not None else "—" for k in metric_keys]
             subset = "*" if r.get("subset") else ""
+            source = "" if r.get("generation_verified") else " (unverified source)"
             lines.append(
-                f"| {r['ckpt']}{subset} | "
+                f"| {r['ckpt']}{subset}{source} | "
                 + " | ".join(cells)
                 + f" | {r['n_prompts']}×{r['samples_per_prompt']} | {r['n_errors']} |"
             )

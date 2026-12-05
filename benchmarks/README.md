@@ -54,8 +54,23 @@ see [`video/vbench/`](video/vbench/README.md). Framework speed comparisons live 
 - Results: `benchmarks_results/<ckpt-tag>/<name>/{images/ | completions.jsonl, scores.jsonl, summary.json}`,
   where `<name>` is the registry name with `/` replaced by `_` (e.g. `image_geneval2`).
 - Images are `p{prompt:05d}_s{k}.png` with seed `--seed + 1000*prompt + k`; specs with
-  `t2i_prompt_seed` (`image/geneval2`) seed from a hash of the prompt text instead. The
-  naming is the only state shared between stages.
+  `t2i_prompt_seed` (`image/geneval2`) seed from a hash of the prompt text instead.
+- Keep `generation.json` with the images or completions when copying a run. It records the
+  full model ID (or local path), adapter, generation settings and a digest of the benchmark
+  inputs. Reusing a tag with different inputs or generation settings stops before writing.
+  Use a new `--tag` for the new run. Text generation records the serving ID and the
+  `root` and `parent` in its model card when available. If the server swaps weights or chat
+  templates behind the same identifiers, select a different tag. Keep image model and adapter
+  paths immutable, and use a new tag when comparing weight revisions.
+- Raw UniRL adapters export under `<out>/.adapters/`, keyed by base model and checkpoint path.
+  Shards and tags using that pair share the export.
+- Resume the same run with a larger `--num-prompts` or `--samples-per-prompt`, or change the
+  image shard count. The first successful generation publishes the record before writing its
+  output. Image shards sharing a new directory publish one record atomically
+  using a same-filesystem hard link.
+- To rescore on another machine, pass `--stage score --tag <original-tag>` with the copied files.
+  Legacy results without a generation record can still be scored. Their summary and report mark
+  the source as unverified. Start a new tag to generate more samples from that checkpoint.
 - Generation uses each pipeline's own defaults (steps/guidance/resolution) unless
   overridden — record any override next to reported numbers. Distilled/turbo
   checkpoints (e.g. Z-Image-Turbo) ship base-schedule pipeline defaults: pass the
