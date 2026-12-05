@@ -18,22 +18,9 @@ from __future__ import annotations
 
 import torch
 
-from reward_service.scorers._common import resolve_dtype, resolve_model_path, split_last_turn
+from reward_service.scorers._common import resolve_dtype, resolve_model_path, score_clip_pairs, split_last_turn
 from reward_service.scorers.base import BaseScorer, ScoreItem
 from reward_service.scorers.registry import register
-
-
-def _embeds(output: object) -> torch.Tensor:
-    """Unwrap CLIP get_*_features, which returns a ModelOutput rather than a tensor on transformers 5.x."""
-    if isinstance(output, torch.Tensor):
-        return output
-    pooled = getattr(output, "pooler_output", None)
-    if isinstance(pooled, torch.Tensor):
-        return pooled
-    raise TypeError(
-        f"PickScoreScorer: unexpected CLIP feature output {type(output)}; expected a projected-feature "
-        "Tensor or a ModelOutput whose pooler_output holds it"
-    )
 
 
 class PickScoreScorer(BaseScorer):
@@ -61,33 +48,8 @@ class PickScoreScorer(BaseScorer):
         if not items:
             return []
         prompts, images = split_last_turn(items)
-
-        image_inputs = self.processor(
-            images=images,
-            padding=True,
-            truncation=True,
-            max_length=77,
-            return_tensors="pt",
-        )
-        image_inputs = {k: v.to(self.device) for k, v in image_inputs.items()}
-        text_inputs = self.processor(
-            text=prompts,
-            padding=True,
-            truncation=True,
-            max_length=77,
-            return_tensors="pt",
-        )
-        text_inputs = {k: v.to(self.device) for k, v in text_inputs.items()}
-
-        image_embs = _embeds(self.model.get_image_features(**image_inputs))
-        image_embs = image_embs / image_embs.norm(p=2, dim=-1, keepdim=True)
-        text_embs = _embeds(self.model.get_text_features(**text_inputs))
-        text_embs = text_embs / text_embs.norm(p=2, dim=-1, keepdim=True)
-
-        logit_scale = self.model.logit_scale.exp()
-        scores = logit_scale * (text_embs @ image_embs.T)
-        scores = (scores.diag() / 26.0).float().cpu().tolist()
-        return [{"pickscore": float(s)} for s in scores]
+        scores = score_clip_pairs(self.model, self.processor, prompts, images, self.device, scale_divisor=26.0)
+        return [{"pickscore": s} for s in scores]
 
 
 register("pickscore", PickScoreScorer)
