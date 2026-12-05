@@ -141,6 +141,7 @@ class ARTrainer(BaseTrainer):
                 "data_seed": data_source_cfg.args.run.seed,
                 "rollout_seed": rollout_cfg.seed,
                 "batch_size": batch_size,
+                "prompts_per_rollout": int(data_source_cfg.args.algorithm.prompts_per_rollout),
                 "num_devices": cfg.num_devices,
             }
         elif accumulate_rollouts != 1:
