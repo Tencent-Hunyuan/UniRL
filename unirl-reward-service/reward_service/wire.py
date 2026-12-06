@@ -11,7 +11,6 @@ from fastapi import FastAPI, HTTPException
 from PIL import Image
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from starlette.types import Message
 
 from reward_service.schemas import HistoryTurn, RewardRequest
 from reward_service.scorers import ScoreItem
@@ -71,25 +70,24 @@ def add_body_size_limit(app: FastAPI, max_bytes: int = MAX_REQUEST_BYTES) -> Non
     @app.middleware("http")
     async def _reject_oversize(request: Request, call_next):
         declared = request.headers.get("content-length")
-        if declared is not None:
-            try:
-                if int(declared) > max_bytes:
-                    return _too_large(max_bytes)
-            except ValueError:
-                pass
+        if declared is not None and _declared_too_large(declared, max_bytes):
+            return _too_large(max_bytes)
         received = bytearray()
         async for chunk in request.stream():
             received.extend(chunk)
             if len(received) > max_bytes:
                 return _too_large(max_bytes)
-        body = bytes(received)
-
-        async def replay_receive() -> Message:
-            return {"type": "http.request", "body": body, "more_body": False}
-
-        request._body = body
-        request._receive = replay_receive
+        request._body = bytes(received)
         return await call_next(request)
+
+
+def _declared_too_large(declared: str, max_bytes: int) -> bool:
+    """Return whether an all-digit ``Content-Length`` exceeds ``max_bytes``, without big-int conversion."""
+    digits = declared.strip().lstrip("0") or "0"
+    if not (digits.isascii() and digits.isdigit()):
+        return False
+    limit = str(max_bytes)
+    return len(digits) > len(limit) or (len(digits) == len(limit) and digits > limit)
 
 
 def _too_large(max_bytes: int) -> JSONResponse:
