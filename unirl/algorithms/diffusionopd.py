@@ -21,6 +21,7 @@ from unirl.algorithms.base import (
     typed_conditions,
 )
 from unirl.distributed.group.dispatch import Dispatch, distributed
+from unirl.models.types.diffusion import ScaledTransitionStage
 from unirl.train.lora import _adapter_of_lora_key, adapter_active, adapter_names
 from unirl.utils.dtypes import parse_torch_dtype
 
@@ -440,6 +441,7 @@ class DiffusionOPD(StageAlgorithm):
         if stage is None:
             raise ValueError("DiffusionOPD: either `stage` or `pipeline` must be provided")
         self.stage = stage
+        self._transition_scale = self.stage.transition_scale if isinstance(self.stage, ScaledTransitionStage) else None
         self.params = params
         self.conditions_cls = conditions_cls
         self.add_kl_coefficient = bool(add_kl_coefficient)
@@ -568,6 +570,11 @@ class DiffusionOPD(StageAlgorithm):
             # Replay means are fp32 by contract; align the stored teacher anchor before squaring.
             teacher_f32 = teacher_means.to(device=student_means.device, dtype=torch.float32)
 
+            mean_scale = (
+                self._transition_scale(typed_conds)
+                if self._transition_scale is not None and self.add_kl_coefficient
+                else 1.0
+            )
             sigma_t = transition_sigma(
                 self.stage,
                 segment=segment,
@@ -575,6 +582,7 @@ class DiffusionOPD(StageAlgorithm):
                 eta=self.params.eta,
                 device=student_means.device,
                 add_coefficient=self.add_kl_coefficient,
+                scale=mean_scale,
             )
             kl_per_elem = gaussian_kl_div(student_means, teacher_f32, sigma_t)
             kl_per_sample_step = kl_per_elem.mean(dim=tuple(range(2, kl_per_elem.ndim)))  # [B, S']
