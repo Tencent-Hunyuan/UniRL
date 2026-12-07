@@ -1,4 +1,4 @@
-"""WandB Logger for unirl Training."""
+"""W&B logging and optional TensorBoard scalars for UniRL training."""
 
 import functools
 import logging
@@ -244,6 +244,7 @@ class UniRLWandBLogger:
         entity: Optional[str] = None,
         run_id: Optional[str] = None,
         optimizer_step: int = 0,
+        tensorboard_dir: Optional[str] = None,
     ):
         """Initialize WandB logger."""
         self.project = project
@@ -259,6 +260,7 @@ class UniRLWandBLogger:
         self._initialized = False
         self._optimizer_step = int(optimizer_step)
         self.memory_monitor = None
+        self._tensorboard_writer = None
 
         self.enabled = enabled and rank == 0
 
@@ -268,10 +270,24 @@ class UniRLWandBLogger:
                 return
             self._init_wandb(config)
 
+        if rank == 0 and tensorboard_dir:
+            try:
+                from torch.utils.tensorboard import SummaryWriter
+
+                self._tensorboard_writer = SummaryWriter(log_dir=tensorboard_dir)
+            except Exception:
+                self.finish()
+                raise
+
     @property
     def initialized(self) -> bool:
         """Whether wandb.init completed successfully."""
         return bool(self._initialized)
+
+    @property
+    def scalars_enabled(self) -> bool:
+        """Whether a scalar destination is active on this rank."""
+        return (self.enabled and self._initialized) or self._tensorboard_writer is not None
 
     @property
     def optimizer_step(self) -> int:
@@ -374,11 +390,11 @@ class UniRLWandBLogger:
         prefix: str = "",
     ) -> None:
         """Log metrics with an explicit namespace step key."""
-        if not self.enabled or not self._initialized:
+        if not self.scalars_enabled:
             return
 
         try:
-            log_dict: Dict[str, Any] = {step_key: int(step)}
+            scalars: Dict[str, float] = {}
             for key, value in metrics.items():
                 metric_key = self._apply_prefix(str(key), prefix)
                 if metric_key == step_key:
@@ -386,8 +402,16 @@ class UniRLWandBLogger:
                 scalar = self._coerce_metric_value(value)
                 if scalar is None:
                     continue
-                log_dict[metric_key] = scalar
-            wandb.log(log_dict)
+                scalars[metric_key] = scalar
+            if self._tensorboard_writer is not None:
+                try:
+                    for key, value in scalars.items():
+                        self._tensorboard_writer.add_scalar(key, value, global_step=step)
+                except Exception as e:
+                    module_logger.warning("Failed to log TensorBoard scalars (%s): %s", step_key, e)
+            if self.enabled and self._initialized:
+                scalars[step_key] = int(step)
+                wandb.log(scalars)
         except Exception as e:
             print(f"Warning: Failed to log metrics ({step_key}): {e}")
 
@@ -577,9 +601,9 @@ class UniRLWandBLogger:
         trunc_len: Optional[int] = None,
         extra_metrics: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Log one rollout's metrics to wandb. No-op when disabled."""
+        """Log one rollout's metrics and advance the checkpointed optimizer step."""
         mem_summary = self.memory_monitor.step_summary(step=rollout_id + 1) if self.memory_monitor is not None else None
-        if not self.enabled or not self._initialized:
+        if not self.scalars_enabled:
             # Keep the checkpointed train axis independent of telemetry; log_step is a no-op here.
             self._log_train(results)
             return
@@ -707,12 +731,19 @@ class UniRLWandBLogger:
         )
 
     def finish(self):
-        """Finish wandb run."""
+        """Finish W&B and flush and close the optional TensorBoard writer."""
         if self.enabled and self._initialized:
             try:
                 wandb.finish()
             except Exception as e:
                 print(f"Warning: Failed to finish wandb run: {e}")
+        if self._tensorboard_writer is not None:
+            try:
+                self._tensorboard_writer.close()
+            except Exception as e:
+                module_logger.warning("Failed to close TensorBoard writer: %s", e)
+            finally:
+                self._tensorboard_writer = None
 
 
 def init_logger(
