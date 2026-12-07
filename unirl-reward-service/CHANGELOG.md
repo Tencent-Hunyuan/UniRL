@@ -20,15 +20,20 @@ The format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.
   `.convert("RGB")` materialises the pixel buffer; conversion failures are
   still 400.
 - Total decoded pixels per HTTP body are bounded by a shared
-  `wire.ImageBudget` (`wire.MAX_DECODED_PIXELS`, 2x `MAX_IMAGE_PIXELS`);
-  `server.py` and `direct_server.py` thread one budget through the batch. A
-  1 KB request can no longer allocate hundreds of MB (was ~744x-900x
-  amplification per image, unbounded in `history`).
+  `wire.ImageBudget` (`wire.MAX_DECODED_PIXELS`, 8x `MAX_IMAGE_PIXELS` =
+  134 Mpx); `server.py` and `direct_server.py` thread one budget through the
+  batch. The size follows the shipped edit POST: the reward Handle DP-scatters
+  a 128-row trainer shard across the 8-wide reward group, so a POST carries 16
+  rows, each with the native-resolution edit source plus the 512x512 generated
+  image -- 71 Mpx with the 2048x2048 sources from #710's repro, and 95 Mpx for
+  a 4-device run of the same recipe. A 1 KB request can no longer allocate an
+  unbounded amount (was ~744x-900x amplification per image, unbounded in
+  `history`).
 - `schemas` `max_length` bounds: `ScoreRequest.requests` (1024),
   `RewardRequest.history` (512), `required_rewards` (64), per-turn `text`
   (256 KiB), `image_b64` (32 MB -> b64), `video_b64` (32 MB -> b64). Large
   videos should use `video_path`. Clients sending bigger payloads now get
-  422/413; nothing currently shipped in this repo exceeds these.
+  422/413; no shipped recipe exceeds these schema bounds.
 
 ### Added (2026-12-01) — upstream MIT licenses for the vendored scorer subsets
 

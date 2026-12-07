@@ -16,7 +16,7 @@ from reward_service.schemas import HistoryTurn, RewardRequest
 from reward_service.scorers import ScoreItem
 
 MAX_IMAGE_PIXELS = 4096 * 4096
-MAX_DECODED_PIXELS = 2 * MAX_IMAGE_PIXELS
+MAX_DECODED_PIXELS = 8 * MAX_IMAGE_PIXELS  # 16 shipped edit rows/POST x (native source + 512^2) = 71 Mpx at 2048^2
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
 
 
