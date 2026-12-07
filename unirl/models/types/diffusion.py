@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Optional, Protocol, Tuple, TypeVar, runtime_checkable
+from typing import TYPE_CHECKING, Any, List, Optional, Protocol, Tuple, TypeVar, runtime_checkable
 
 import torch
 
@@ -142,6 +142,13 @@ class DiffusionStage(Protocol[C]):
         return segment.latents[:, -1]
 
 
+@runtime_checkable
+class ScaledTransitionStage(Protocol):
+    """Optional diffusion-stage capability exposing the batch-wide scale applied to replayed transition means."""
+
+    def transition_scale(self, conditions: Any) -> float: ...
+
+
 def combine_modality_logp(
     video_logp: torch.Tensor,
     audio_logp: torch.Tensor,
@@ -154,4 +161,11 @@ def combine_modality_logp(
     return (video_logp * n_video + audio_logp * n_audio) / total
 
 
-__all__ = ["DiffusionStage", "DiffusionStep", "ReplayResult", "RolloutPredictionCache", "combine_modality_logp"]
+__all__ = [
+    "DiffusionStage",
+    "DiffusionStep",
+    "ReplayResult",
+    "RolloutPredictionCache",
+    "ScaledTransitionStage",
+    "combine_modality_logp",
+]

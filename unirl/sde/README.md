@@ -106,6 +106,10 @@ MixGRPO keeps `FlowSDEStrategy` and adds a `WindowScheduler` under
   same `_std_dev_t` (a pure function of schedule + `eta`, independent of model
   output). Splitting them silently desyncs the KL from the transition. `CPSStrategy`
   overrides `transition_std` deliberately: its noise carries no `sqrt(-dt)` factor.
+  Stages that rescale the state and returned mean outside `strategy.denoise` (such
+  as `SenseNovaU1DiffusionStage`'s pixel-space `noise_scale`) must implement
+  `ScaledTransitionStage.transition_scale` so `transition_sigma` returns the std in
+  the same coordinate space as `prev_sample_means`.
 - **The dtype round-trip in `_finalize_logp` is not a no-op cast.** It simulates
   trajectory *storage* precision so replay-time log-prob matches sampling-time
   log-prob. Delete it as dead code and the ratio drifts. Skipped for `eta<1e-7`.
