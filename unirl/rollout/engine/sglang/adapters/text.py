@@ -40,9 +40,9 @@ class TextLMAdapter(ModelAdapter):
 
     def validate(self) -> None:
         super().validate()
-        forbidden_tokens = list(self.cfg.response_forbidden_tokens or [])
+        forbidden_tokens = getattr(self.cfg, "response_forbidden_tokens", None)
         self._response_forbidden_token_ids: Tuple[int, ...] = ()
-        if forbidden_tokens:
+        if forbidden_tokens is not None and len(forbidden_tokens):
             vocab = self._tokenizer.get_vocab()
             unknown = [token for token in forbidden_tokens if token not in vocab]
             require(
