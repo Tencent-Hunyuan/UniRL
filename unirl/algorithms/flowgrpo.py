@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Mapping, Optional, Type
 import torch
 
 from unirl.config.require import require
+from unirl.models.types.diffusion import ScaledTransitionStage
 from unirl.types.conditions import Condition
 from unirl.types.segments.latent import LatentSegment
 
@@ -24,6 +25,7 @@ from .base import (
     resolve_clip_range_from_schedule,
     resolve_reference_model,
     slice_step_chunks,
+    transition_sigma,
     typed_conditions,
 )
 
@@ -85,6 +87,7 @@ class FlowGRPO(StageAlgorithm):
         require_timestep_chunk_size(timestep_chunk_size, algo="FlowGRPO")
         self.timestep_chunk_size = timestep_chunk_size
         require_replay_anchor_for_batched_replay(self.stage, self.old_logp_source, algo="FlowGRPO")
+        self._transition_scale = self.stage.transition_scale if isinstance(self.stage, ScaledTransitionStage) else None
         self.conditions_cls = conditions_cls
 
     def prepare_segment(
@@ -129,6 +132,7 @@ class FlowGRPO(StageAlgorithm):
         target_steps = segment.sde_indices.tolist()
         typed_conds = typed_conditions(conditions, self.conditions_cls)
         clip_range = resolve_clip_range_from_schedule(self.clip_range, self.clip_schedule, training_progress)
+        mean_scale = 1.0 if self._transition_scale is None or self.beta <= 0.0 else self._transition_scale(typed_conds)
         num_steps = len(target_steps)
         chunks = slice_step_chunks(target_steps, self.timestep_chunk_size)
         policy_terms: List[torch.Tensor] = []
@@ -162,6 +166,15 @@ class FlowGRPO(StageAlgorithm):
             chunk_loss = chunk_policy_loss
             policy_terms.append(chunk_policy_loss.detach() * chunk_weight)
             if self.beta > 0.0:
+                sigma_t = transition_sigma(
+                    self.stage,
+                    segment=segment,
+                    target_steps=chunk,
+                    eta=self.params.eta,
+                    device=new_logp.device,
+                    add_coefficient=True,
+                    scale=mean_scale,
+                )
                 kl_ref = reference_kl_loss(
                     self.stage,
                     self.ref_model,
@@ -170,6 +183,7 @@ class FlowGRPO(StageAlgorithm):
                     params=self.params,
                     target_steps=chunk,
                     new_means=replay_result.prev_sample_means,
+                    sigma_t=sigma_t,
                     algo="FlowGRPO",
                 )
                 chunk_loss = chunk_loss + self.beta * kl_ref

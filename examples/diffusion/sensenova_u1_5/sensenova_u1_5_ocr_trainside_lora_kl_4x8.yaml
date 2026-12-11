@@ -13,12 +13,16 @@
 # Why it exists: the reward scores OCR text and nothing else, so at beta=0 the model learns
 # to blank the scene and render high-contrast text on it. Measured on the fixed eval prompts
 # over 100 rollouts at beta=0: dark-pixel fraction 0.451 -> 0.926, edge density -60%, colour
-# entropy -54%. At beta=0.01 those become -12%, -24% and -3% -- scenes stay intact.
+# entropy -54%. In a pre-fix beta=0.01 run (equivalent to beta=0.015625 at 320x320 after
+# scaling transition_sigma by noise_scale=1.25), those became -12%, -24% and -3% -- scenes
+# stayed intact.
 #
-# The cost is real. Over the same 100 rollouts eval edit similarity reaches 0.527 here
-# against 0.854 at beta=0, and exact_match 0.188 against 0.531. That is still +78% over the
-# base policy, so this is a usable point, just a different one: pick this recipe when generic
-# image quality matters, the beta=0 one when OCR accuracy is the only target.
+# The cost is real. Over the same 100 rollouts that pre-fix run (beta=0.015625 equivalent)
+# reached eval edit similarity 0.527 against 0.854 at beta=0, and exact_match 0.188 against
+# 0.531. That is still +78% over the base policy, so use beta=0.015625 at 320x320 to
+# reproduce that measured image-preserving operating point (the post-fix beta=0.01 default
+# here applies 1/1.25^2 = 0.64x of that penalty weight and has not been re-measured yet),
+# or pick the beta=0 recipe when OCR accuracy is the only target.
 #
 # beta>0 requires LoRA -- the reference policy is the adapter-disabled model, so the full
 # fine-tune recipe raises if you set it. beta=0.001 is untested; these two points bracket the

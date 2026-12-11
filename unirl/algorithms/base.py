@@ -232,18 +232,22 @@ def transition_sigma(
     eta: float,
     device: torch.device,
     add_coefficient: bool = True,
+    scale: float,
 ) -> torch.Tensor:
-    """Per-step SDE transition std ``sigma_t`` ``[S']``; ``gaussian_kl_div`` broadcasts it against the means."""
+    """Per-step SDE transition std ``sigma_t`` ``[S']`` in the replayed mean's coordinate space."""
     if not add_coefficient:
         return torch.ones(len(target_steps), device=device)
     if segment.sigmas is None:
         raise ValueError("transition_sigma requires segment.sigmas (add_coefficient=True).")
+    if not math.isfinite(scale) or scale <= 0.0:
+        raise ValueError(f"transition_sigma: scale must be finite and positive; got {scale!r}.")
     sigmas = segment.sigmas.to(device=device, dtype=torch.float32)
     idx = torch.tensor(target_steps, dtype=torch.long, device=device)
     s = sigmas[idx]
     s_next = sigmas[idx + 1]
     sigma_max = sigmas[1] if int(sigmas.shape[0]) > 1 else torch.tensor(0.99, device=device, dtype=sigmas.dtype)
-    return stage.strategy.transition_std(sigma=s, sigma_next=s_next, eta=eta, sigma_max=sigma_max)
+    sigma_t = stage.strategy.transition_std(sigma=s, sigma_next=s_next, eta=eta, sigma_max=sigma_max)
+    return sigma_t if scale == 1.0 else sigma_t * scale
 
 
 def reference_kl_loss(
@@ -255,6 +259,7 @@ def reference_kl_loss(
     params: Any,
     target_steps: List[int],
     new_means: Optional[torch.Tensor],
+    sigma_t: torch.Tensor,
     algo: str,
 ) -> torch.Tensor:
     """Mean Gaussian KL(pi_theta || pi_ref) over ``[B, S']`` per-step means; grad flows through ``new_means`` only."""
@@ -273,14 +278,6 @@ def reference_kl_loss(
             "for the adapter-disabled reference forward."
         )
     ref_means = result.prev_sample_means.detach().to(dtype=new_means.dtype, device=new_means.device)
-    sigma_t = transition_sigma(
-        stage,
-        segment=segment,
-        target_steps=target_steps,
-        eta=params.eta,
-        device=new_means.device,
-        add_coefficient=True,
-    )
     kl_per_elem = gaussian_kl_div(new_means, ref_means, sigma_t)
     return kl_per_elem.mean(dim=tuple(range(2, kl_per_elem.ndim))).mean()
 
