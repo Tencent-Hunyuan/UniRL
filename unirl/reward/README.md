@@ -324,3 +324,16 @@ new remote reward needs no UniRL code — add it to the server and list its name
   `mode: audio_video`, which scores generated audio against generated video and is
   maximised by collapsing both. `eval_rewards` suites are exempt, so such a score
   can still be measured there; set `require_prompt_video: false` to train on it anyway.
+- **Local scorers preprocess tensors directly on GPU and enforce batch invariance.**
+  `pickscore`, `videopickscore`, `videoclipdelta`, `clip`, `video`, and `hpsv2` consume
+  `RewardRequest.generated["image"|"video"]` tensors directly via shape-bucketed GPU
+  transforms (no CPU/PIL round-trips), deduplicate identical prompts, and pad CLIP text
+  to fixed `max_length=77`. `clap` and `imagebind` batch-resample mono waveforms on CPU
+  (immune to cuDNN TF32 batch-size drift). In `clap`, upstream HuggingFace
+  `ClapFeatureExtractor.__call__` flips one random sample's `is_longer` flag to `True`
+  via `np.random.randint` whenever every clip in the chunk is `<= nb_max_samples` (10 s)
+  — a DDP training workaround that routes one random short clip per batch through the
+  fusion branch (`~0.06` embedding jump); `CLAPRewardScorer` zeroes `is_longer` on
+  all-short chunks so scores stay deterministic and batch-invariant. `geneval2` batches
+  VQA atoms with right-padding and extracts the last non-pad logit via `use_cache=False`
+  so mRoPE positions match `batch_size=1`.
