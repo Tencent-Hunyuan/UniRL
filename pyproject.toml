@@ -104,6 +104,7 @@ train = [
   "math-verify>=0.6",
 ]
 tensorboard = ["tensorboard>=2"]
+prometheus = ["prometheus-client>=0.26.0"]
 cosmos3 = [
   "diffusers>=0.39",
 ]
