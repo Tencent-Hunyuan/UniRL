@@ -220,6 +220,7 @@ class AgenticTrainer(BaseTrainer):
             trajectories,
             rewards,
             advantages,
+            group_sizes=[len(group) for group in groups],
             rollout_id=rollout_id,
             training_progress=training_progress,
             t0=t0,
@@ -313,12 +314,14 @@ class AgenticTrainer(BaseTrainer):
         rewards: torch.Tensor,
         advantages: torch.Tensor,
         *,
+        group_sizes: List[int],
         rollout_id: int,
         training_progress: float,
         t0: float,
     ) -> Tuple[TrainStepResult, float]:
         finite = torch.isfinite(rewards)
         mean_reward = float(rewards[finite].mean().item()) if bool(finite.any()) else 0.0
+        group_finite = [int(chunk.sum().item()) for chunk in finite.split(group_sizes)]
 
         train_parts: List[Part] = []
         for i, trajectory in enumerate(trajectories):
@@ -378,6 +381,9 @@ class AgenticTrainer(BaseTrainer):
                 "agent/failed_trajectories": int((~finite).sum().item()),
                 "agent/overflow_trajectories": statuses["overflow"],
                 "agent/train_rows": train_rows,
+                "agent/rollout_groups": len(group_finite),
+                "agent/no_finite_reward_groups": group_finite.count(0),
+                "agent/single_finite_reward_groups": group_finite.count(1),
             },
         )
         return result, mean_reward
