@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 import torch
+from diffusers.modular_pipelines.minimax_h3.modular_pipeline import MINIMAX_H3_AUDIO_CHANNELS
 
 from unirl.types.primitives import Audio, Audios, Video, Videos
 
 from .config import MINIMAX_H3_LATENT_CHANNELS, MINIMAX_H3_PATCH_SIZE
 from .packing import MiniMaxH3Geometry
-from .vendor import unpack_audio_tokens, unpatchify_video_tokens
 
 if TYPE_CHECKING:
     from .bundle import MiniMaxH3Bundle
@@ -33,13 +33,27 @@ class MiniMaxH3VideoDecodeStage:
     def decode(self, rows: torch.Tensor, geometry: MiniMaxH3Geometry) -> Videos:
         device = self.vae.device
         dtype = next(self.vae.parameters()).dtype
-        latents = unpatchify_video_tokens(
-            rows.to(device=device, dtype=dtype),
-            num_latent_frames=geometry.num_latent_frames,
-            latent_height=geometry.latent_height,
-            latent_width=geometry.latent_width,
-            channels=MINIMAX_H3_LATENT_CHANNELS,
-            patch_size=MINIMAX_H3_PATCH_SIZE,
+        patch_t, patch_h, patch_w = MINIMAX_H3_PATCH_SIZE
+        latents = rows.to(device=device, dtype=dtype).reshape(
+            -1,
+            geometry.num_latent_frames // patch_t,
+            geometry.latent_height // patch_h,
+            geometry.latent_width // patch_w,
+            MINIMAX_H3_LATENT_CHANNELS,
+            patch_t,
+            patch_h,
+            patch_w,
+        )
+        latents = (
+            latents.permute(0, 4, 1, 5, 2, 6, 3, 7)
+            .reshape(
+                -1,
+                MINIMAX_H3_LATENT_CHANNELS,
+                geometry.num_latent_frames,
+                geometry.latent_height,
+                geometry.latent_width,
+            )
+            .contiguous()
         )
         mean = torch.tensor(self.vae.config.latents_mean, device=device).view(1, -1, 1, 1, 1)
         std = torch.tensor(self.vae.config.latents_std, device=device).view(1, -1, 1, 1, 1)
@@ -64,7 +78,12 @@ class MiniMaxH3AudioDecodeStage:
     def decode(self, rows: torch.Tensor, geometry: MiniMaxH3Geometry) -> Audios:
         device = self.audio_vae.device
         dtype = next(self.audio_vae.parameters()).dtype
-        latents = unpack_audio_tokens(rows.to(device=device, dtype=dtype), num_audio_latents=geometry.num_audio_latents)
+        latents = (
+            rows.to(device=device, dtype=dtype)
+            .reshape(MINIMAX_H3_AUDIO_CHANNELS, geometry.num_audio_latents, rows.shape[-1])
+            .permute(0, 2, 1)
+            .contiguous()
+        )
         mean = torch.tensor(self.audio_vae.config.latents_mean, device=device).view(1, -1, 1)
         std = torch.tensor(self.audio_vae.config.latents_std, device=device).view(1, -1, 1)
         latents = latents * std + mean

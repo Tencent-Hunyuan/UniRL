@@ -189,7 +189,7 @@ def _require_value_head_for_replay(model: Any, return_values: bool) -> None:
 def _finalize_replay_output(
     out: Union[torch.Tensor, ReplayResult],
     *,
-    segment: TextSegment,
+    lengths: Optional[List[int]],
     return_values: bool,
     logprob_dtype: torch.dtype,
 ) -> Union[torch.Tensor, ReplayResult]:
@@ -205,9 +205,8 @@ def _finalize_replay_output(
     values = out.values.float() if out.values is not None else None
     entropy = out.entropy
     if log_probs.ndim != 1:
-        if segment.lengths is None:
-            raise ValueError("Qwen3ARStage.replay: segment requires lengths to flatten replay output")
-        lengths = segment.lengths.tolist()
+        if lengths is None:
+            raise ValueError("Qwen3ARStage.replay: padded output requires lengths")
         if values is not None:
             parts = [values[b, :n] for b, n in enumerate(lengths) if n > 0]
             values = torch.cat(parts) if parts else values.new_zeros(0)
@@ -478,7 +477,7 @@ class Qwen3ARStage(ARStage[Qwen3ARConditions]):
         )
         return _finalize_replay_output(
             per_token_flat,
-            segment=segment,
+            lengths=None,
             return_values=return_values,
             logprob_dtype=self.logprob_dtype,
         )
@@ -568,7 +567,7 @@ class Qwen3ARStage(ARStage[Qwen3ARConditions]):
 
         finalized = _finalize_replay_output(
             out,
-            segment=segment,
+            lengths=lengths,
             return_values=return_values,
             logprob_dtype=self.logprob_dtype,
         )
