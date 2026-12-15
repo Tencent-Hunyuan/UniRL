@@ -30,6 +30,8 @@ _EXPORTS = (
     ("FlashGRPOConfig", "flashgrpo"),
     ("TempFlowGRPO", "tempflowgrpo"),
     ("TempFlowGRPOConfig", "tempflowgrpo"),
+    ("DiffusionART", "diffusionart"),
+    ("DiffusionARTConfig", "diffusionart"),
     ("DiffusionNFT", "diffusionnft"),
     ("DiffusionNFTConfig", "diffusionnft"),
     ("DiffusionOPD", "diffusionopd"),

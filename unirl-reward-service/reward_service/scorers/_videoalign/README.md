@@ -8,7 +8,8 @@ this service.
 ## Provenance
 
 - **Upstream**: https://github.com/KwaiVGI/VideoAlign
-- **License**: MIT (LICENSE preserved at the upstream repo root)
+- **License**: MIT, Copyright (c) 2025 Kling Team, Kuaishou Technology —
+  upstream `LICENSE` vendored verbatim beside this README
 - **Vendored at**: 2026-05 (no specific upstream commit pinned; matches
   the `main` branch contents around the 2025-08-14 prompt-set update)
 - **Local source**: `github_repo/VideoAlign/` in this workspace

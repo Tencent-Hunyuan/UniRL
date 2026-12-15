@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from dataclasses import field as dc_field
-from typing import Any, List, Optional, Sequence, Type, Union
+from typing import Any, List, Optional, Sequence, Type
 
 import torch
 
@@ -70,7 +70,7 @@ class FlashGRPO(PerSampleStepGRPO):
                 "FlashGRPO per-sample rectification requires rectification_indices (the shared "
                 "candidate timestep pool) to normalize against; got empty."
             )
-        self.rectification_indices = [int(i) for i in rectification_indices]
+        self.rectification_indices = torch.tensor(list(rectification_indices), dtype=torch.long)
 
     def row_weights(
         self,
@@ -83,6 +83,7 @@ class FlashGRPO(PerSampleStepGRPO):
             raise ValueError("FlashGRPO requires segment.sigmas to compute temporal rectification weights.")
         sigmas = segment.sigmas.to(device=device, dtype=torch.float32)
         weights = self._rectification_coefficients(sigmas=sigmas, steps=segment.sde_index_per_sample, device=device)
+        self.rectification_indices = self.rectification_indices.to(device=device, non_blocking=True)
         norm = self._rectification_coefficients(sigmas=sigmas, steps=self.rectification_indices, device=device)
         weights = weights / norm.detach().mean().clamp_min(torch.finfo(torch.float32).eps)
         return weights.reshape(-1, 1)
@@ -91,17 +92,13 @@ class FlashGRPO(PerSampleStepGRPO):
         self,
         *,
         sigmas: torch.Tensor,
-        steps: Union[Sequence[int], torch.Tensor],
+        steps: torch.Tensor,
         device: torch.device,
     ) -> torch.Tensor:
         """Reciprocal of the upstream per-step temporal-gradient denominator at ``steps``; a tensor stays on device."""
         if sigmas.shape[0] < 2:
             raise ValueError(f"FlashGRPO rectification requires sigmas length >= 2; got {sigmas.shape[0]}.")
-        idx = (
-            steps.to(device=device, dtype=torch.long)
-            if isinstance(steps, torch.Tensor)
-            else torch.tensor(steps, dtype=torch.long, device=device)
-        )
+        idx = steps.to(device=device, dtype=torch.long)
         if idx.numel() == 0:
             raise ValueError("FlashGRPO rectification requires at least one timestep index.")
         eta = self.params.eta

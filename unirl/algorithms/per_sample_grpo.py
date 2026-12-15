@@ -138,7 +138,7 @@ class PerSampleStepGRPO(FlowGRPO):
             **ratio_metrics,
         }
         metrics: Dict[str, Any] = {key: value.detach().float() for key, value in metric_tensors.items()}
-        metrics["clip_range"] = clip_range
+        metrics["clip_range"] = loss.detach().new_full((), clip_range)
 
         return AlgorithmStepResult(
             loss=metrics["policy_loss"],

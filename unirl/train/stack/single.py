@@ -13,7 +13,7 @@ import torch
 from unirl.algorithms.base import AlgorithmStepResult, StageAlgorithm
 from unirl.distributed.group.dispatch import Dispatch, distributed
 from unirl.train.backend.fsdp import FSDPBackend
-from unirl.train.stack.anchor import prepare_part_for_training, validate_anchor_contract
+from unirl.train.stack.anchor import first_update_part, prepare_part_for_training, validate_anchor_contract
 from unirl.train.stack.base import BaseTrainStack, TrainStepResult, aggregate_update_results
 from unirl.train.stack.loss_scale import resolve_loss_scales
 from unirl.train.stack.planner import (
@@ -29,6 +29,17 @@ from unirl.types.sample import Part
 from unirl.utils.metrics import aggregate_numeric_metrics
 
 logger = logging.getLogger(__name__)
+
+
+def _materialize_micro_results(results: List[AlgorithmStepResult]) -> None:
+    """Read all deferred scalar losses and diagnostics in one transfer after the update."""
+    pending = [(i, result) for i, result in enumerate(results) if isinstance(result.loss, torch.Tensor)]
+    if not pending:
+        return
+    scalars = [value for _, result in pending for value in (result.loss, *result.metrics.values())]
+    values = iter(torch.stack(scalars).tolist())
+    for i, result in pending:
+        results[i] = replace(result, loss=next(values), metrics={key: next(values) for key in result.metrics})
 
 
 class TrainStack(BaseTrainStack):
@@ -81,7 +92,6 @@ class TrainStack(BaseTrainStack):
         do_optimizer_step: bool = True,
         loss_weight: float = 1.0,
         prior_backward: bool = False,
-        finalize_results: bool = True,
     ) -> TrainStepResult:
         """Run the micro ranges of a single update; step unless mid-window."""
         if part.advantages is None and self.algorithm.requires_advantages:
@@ -114,8 +124,6 @@ class TrainStack(BaseTrainStack):
                 "supervision (0/0 loss NaNs destroyed checkpoints in verl #785)."
             )
         micro_results: List[AlgorithmStepResult] = []
-        total_loss = 0.0
-        has_backward = False
 
         single_micro = len(micros) == 1 and micros[0] == (0, bs)
         last_micro = len(micros) - 1
@@ -132,15 +140,8 @@ class TrainStack(BaseTrainStack):
                 loss_scale=loss_scales[i] * loss_weight,
             )
             micro_results.append(result)
-            micro_loss = result.loss.double() if isinstance(result.loss, torch.Tensor) else result.loss
-            total_loss += micro_loss * loss_scales[i]
-            has_backward = has_backward or result.has_backward
 
-        deferred = isinstance(total_loss, torch.Tensor)
-        aggregated_metrics: Mapping[str, object] = (
-            {} if deferred else aggregate_numeric_metrics([r.metrics for r in micro_results if r.metrics])
-        )
-
+        has_backward = any(result.has_backward for result in micro_results)
         window_backward = prior_backward or has_backward
         # The stepping backward must run when deferred gradient sync is enabled.
         if (
@@ -168,6 +169,13 @@ class TrainStack(BaseTrainStack):
                 "%s._run_update: no micro reported backward; skipping optimizer step.",
                 type(self).__name__,
             )
+        _materialize_micro_results(micro_results)
+        total_loss = 0.0
+        for result, scale in zip(micro_results, loss_scales):
+            total_loss += result.loss * scale
+        aggregated_metrics: Mapping[str, object] = aggregate_numeric_metrics(
+            [r.metrics for r in micro_results if r.metrics]
+        )
         if torch.cuda.is_available():
             # CUDA memory footprint per optimizer step (leak diagnosis: tp2 path showed progressive OOM).
             aggregated_metrics = {
@@ -176,13 +184,12 @@ class TrainStack(BaseTrainStack):
                 "cuda_reserved_gb": torch.cuda.memory_reserved() / 2**30,
             }
 
-        if not deferred:
-            (global_loss_sum,) = self._all_reduce_sums([total_loss])
-            total_loss = global_loss_sum / self.fsdp_backend.gradient_average_world_size()
+        (global_loss_sum,) = self._all_reduce_sums([total_loss])
+        total_loss = global_loss_sum / self.fsdp_backend.gradient_average_world_size()
         if global_weight is not None:
             aggregated_metrics = {**aggregated_metrics, "global_loss_weight": global_weight}
 
-        result = TrainStepResult(
+        return TrainStepResult(
             loss=total_loss,
             grad_norm=grad_norm,
             lr=self._current_lr(),
@@ -191,34 +198,6 @@ class TrainStack(BaseTrainStack):
             metrics=aggregated_metrics,
             optimizer_updates=1 if has_backward and math.isfinite(grad_norm) else 0,
         )
-        return self._finalize_tensor_results([result])[0] if deferred and finalize_results else result
-
-    def _finalize_tensor_results(self, results: List[TrainStepResult]) -> List[TrainStepResult]:
-        """Materialize detached micro losses and metrics in one batch after the optimizer boundary."""
-        from torch.utils._pytree import tree_flatten, tree_unflatten
-
-        pending = [r for r in results if isinstance(r.loss, torch.Tensor)]
-        if not pending:
-            return results
-        global_sums = self.fsdp_backend.all_reduce_loss_tensor(torch.stack([r.loss for r in pending]))
-        payloads = [
-            (loss, [(m.loss, dict(m.metrics)) for m in r.micros]) for r, loss in zip(pending, global_sums.unbind())
-        ]
-        leaves, spec = tree_flatten(payloads)
-        tensors = [v for v in leaves if isinstance(v, torch.Tensor)]
-        device = tensors[0].device
-        values = iter(torch.stack([v.detach().to(device=device, dtype=torch.float64) for v in tensors]).cpu().tolist())
-        payloads = tree_unflatten([next(values) if isinstance(v, torch.Tensor) else v for v in leaves], spec)
-        finalized = iter(
-            replace(
-                result,
-                loss=loss / self.fsdp_backend.gradient_average_world_size(),
-                micros=[replace(m, loss=loss, metrics=metrics) for m, (loss, metrics) in zip(result.micros, micros)],
-                metrics={**aggregate_numeric_metrics([metrics for _, metrics in micros]), **result.metrics},
-            )
-            for result, (loss, micros) in zip(pending, payloads)
-        )
-        return [next(finalized) if isinstance(r.loss, torch.Tensor) else r for r in results]
 
     def _all_reduce_sums(self, values: List[float]) -> List[float]:
         """SUM scalars over the backend's FSDP mesh (no-op single-rank)."""
@@ -281,11 +260,14 @@ class TrainStack(BaseTrainStack):
             )
         for part in window:
             self._align_track_inputs(part)
+        ri = self.rank_info or self.fsdp_backend.rank_info
         arranged = self.update_planner.arrange_many(
             window,
             num_updates=self.num_updates_per_batch,
             micro_batch_size=self.micro_batch_size,
             shuffle_step=rollout_id,
+            prompt_group_size=self.algorithm.update_group_size,
+            dp_rank=ri.dp_rank if ri is not None else 0,
         )
         from unirl.utils.profiling import profile_mode
 
@@ -324,11 +306,9 @@ class TrainStack(BaseTrainStack):
                 do_optimizer_step=(w == m - 1),
                 loss_weight=1.0 / m,
                 prior_backward=prior_backward,
-                finalize_results=False,
             )
             prior_backward = prior_backward or result.has_backward
             results.append(result)
-        results = self._finalize_tensor_results(results)
         # The window is one optimizer step: its grad_norm is the stepping call's.
         window = replace(aggregate_update_results(results), grad_norm=results[-1].grad_norm)
         return self._guard_first_update_ratio(window)
@@ -368,9 +348,12 @@ class TrainStack(BaseTrainStack):
 
         scope_update = profile_mode() == "one-update"
         results = []
-        for micros in plans:
+        for index, micros in enumerate(plans):
             cm = maybe_profile_update(self, self.fsdp_backend._rank) if scope_update else nullcontext()
             with cm:
-                results.append(self._run_update(part, micros=micros, order=order, training_progress=training_progress))
+                update_part = first_update_part(self.algorithm, part) if index == 0 else part
+                results.append(
+                    self._run_update(update_part, micros=micros, order=order, training_progress=training_progress)
+                )
         results[0] = self._guard_first_update_ratio(results[0])
         return aggregate_update_results(results, include_per_update=True)
