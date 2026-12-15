@@ -347,9 +347,9 @@ class LossNorm:
 
 @dataclass(frozen=True)
 class AlgorithmStepResult:
-    """Result of one micro-step under the stage-driven contract."""
+    """A tensor loss and its metrics are detached device scalars pending optimizer-boundary extraction."""
 
-    loss: float
+    loss: float | torch.Tensor
     metrics: Mapping[str, Any]
     num_steps_or_tokens: int
     has_backward: bool
@@ -373,8 +373,10 @@ class StageAlgorithm(Remote, ABC):
 
     requires_ema_rollout: bool = False
     supports_multi_update: bool = False
+    required_num_updates: Optional[int] = None
     requires_backend: bool = False
     requires_advantages: bool = True
+    first_update_self_anchor: bool = False
     requires_per_sample_sde_index: bool = False
     recomputes_anchor: bool = False
     anchor_fields: Tuple[str, ...] = ()
@@ -382,6 +384,15 @@ class StageAlgorithm(Remote, ABC):
 
     def prepare_anchor(self, part: "Part") -> None:
         """Select per-part anchor state before the stack replays training micros."""
+
+    @property
+    def update_group_size(self) -> Optional[int]:
+        """Optional prompt group size for prompt-balanced two-update membership."""
+        return None
+
+    def validate_part(self, part: "Part") -> None:
+        """Optional full-shard preflight before anchor slicing or model execution."""
+        return None
 
     def prepare_segment(
         self,
