@@ -377,7 +377,7 @@ class StageAlgorithm(Remote, ABC):
     requires_backend: bool = False
     requires_advantages: bool = True
     first_update_self_anchor: bool = False
-    requires_per_sample_sde_index: bool = False
+    per_sample_sde_layout: str = ""
     recomputes_anchor: bool = False
     anchor_fields: Tuple[str, ...] = ()
     loss_agg_mode: Optional[str] = None  # LossAggMode value; None = no AR token reduction
