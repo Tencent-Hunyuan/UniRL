@@ -120,9 +120,10 @@ cross-step buffering policies.
 
 **Agentic group metrics drop failed trajectories.** Failed trajectories have a
 NaN reward and are left out of the logged rollout `Sample`, so
-`rollout/group_count` counts only groups with at least one finite reward, and
-`rollout/zero_std_group_*` only judges groups with at least two. The keys below
-count every group collected for the step, failed ones included:
+`rollout/group_count` counts only groups with at least one finite reward.
+`rollout/zero_std_group_ratio` divides by `rollout/group_count`, but a group
+with one finite reward is never zero-std, so such groups dilute the ratio. The
+keys below count every group collected for the step, failed ones included:
 
 | Key | Value |
 |---|---|
@@ -131,7 +132,8 @@ count every group collected for the step, failed ones included:
 | `rollout/agent/single_finite_reward_groups` | Groups with exactly one finite reward. Counted in `rollout/group_count`, never zero-std, and their advantage is 0. |
 
 `(no_finite_reward_groups + single_finite_reward_groups + zero_std_group_count) / rollout_groups`
-is the fraction of groups with no reward contrast between siblings.
+is the fraction of groups with fewer than two finite rewards or a finite-reward
+population std of at most `1e-8`.
 `zero_std_group_count` is absent when every trajectory failed; count it as 0.
 
 **Extending it:** a new domain is a new `<Domain>Trainer(BaseTrainer)` that builds its

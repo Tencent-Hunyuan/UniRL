@@ -321,7 +321,7 @@ class AgenticTrainer(BaseTrainer):
     ) -> Tuple[TrainStepResult, float]:
         finite = torch.isfinite(rewards)
         mean_reward = float(rewards[finite].mean().item()) if bool(finite.any()) else 0.0
-        group_finite = [int(chunk.sum().item()) for chunk in finite.split(group_sizes)]
+        group_finite = [chunk.sum().item() for chunk in finite.split(group_sizes)]
 
         train_parts: List[Part] = []
         for i, trajectory in enumerate(trajectories):
