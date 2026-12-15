@@ -118,6 +118,24 @@ state and applies its configured filter against the trainer-supplied current
 version. The barrier-only `AgenticTrainer` does not expose tail, staleness, or
 cross-step buffering policies.
 
+**Agentic group metrics drop failed trajectories.** Failed trajectories have a
+NaN reward and are left out of the logged rollout `Sample`, so
+`rollout/group_count` counts only groups with at least one finite reward.
+`rollout/zero_std_group_ratio` divides by `rollout/group_count`, but a group
+with one finite reward is never zero-std, so such groups dilute the ratio. The
+keys below count every group collected for the step, failed ones included:
+
+| Key | Value |
+|---|---|
+| `rollout/agent/rollout_groups` | Groups collected this step; the denominator for the two keys below. Equals `batch_size`: the barrier manager has no rollout filter and returns exactly `batch_size` groups. |
+| `rollout/agent/no_finite_reward_groups` | Groups whose trajectories all failed. Excluded from `rollout/group_count`. |
+| `rollout/agent/single_finite_reward_groups` | Groups with exactly one finite reward. Counted in `rollout/group_count`, never zero-std, and their advantage is 0. |
+
+`(no_finite_reward_groups + single_finite_reward_groups + zero_std_group_count) / rollout_groups`
+is the fraction of groups with fewer than two finite rewards or a finite-reward
+population std of at most `1e-8`.
+`zero_std_group_count` is absent when every trajectory failed; count it as 0.
+
 **Extending it:** a new domain is a new `<Domain>Trainer(BaseTrainer)` that builds its
 remotes inside a `placement(...)` scope and implements `train_step` + `train`; the
 matching `../train_<domain>.py` entrypoint composes the recipe and calls it.
