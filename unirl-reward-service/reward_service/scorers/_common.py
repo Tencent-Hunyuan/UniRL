@@ -12,6 +12,7 @@ import io
 from typing import TYPE_CHECKING, Any
 
 import torch
+import torch.nn.functional as F
 
 if TYPE_CHECKING:
     from PIL import Image
@@ -50,6 +51,60 @@ def split_last_turn(items: list["ScoreItem"]) -> tuple[list[str], list["Image.Im
         texts.append(text)
         images.append(image)
     return texts, images
+
+
+def _normalize_clip_features(output: object, modality: str) -> torch.Tensor:
+    """Unwrap CLIP feature output across transformers 4.x/5.x and L2-normalize in float32."""
+    feats = output if isinstance(output, torch.Tensor) else getattr(output, "pooler_output", None)
+    if not isinstance(feats, torch.Tensor):
+        raise TypeError(f"Unexpected CLIP {modality} feature output {type(output)}; expected Tensor or pooler_output.")
+    return F.normalize(feats.float(), p=2, dim=-1)
+
+
+def score_clip_pairs(
+    model: Any,
+    processor: Any,
+    prompts: list[str],
+    images: list["Image.Image"],
+    device: torch.device,
+    *,
+    scale_divisor: float,
+) -> list[float]:
+    """Score paired (prompt, image) inputs with fixed max_length=77 padding, prompt deduplication, and O(B) dot product."""
+    if len(prompts) != len(images):
+        raise ValueError(f"Expected equal prompt/image counts, got prompts={len(prompts)} images={len(images)}.")
+    if not prompts:
+        return []
+    unique_prompts: list[str] = []
+    index_by_prompt: dict[str, int] = {}
+    inverse: list[int] = []
+    for prompt in prompts:
+        idx = index_by_prompt.get(prompt)
+        if idx is None:
+            idx = len(unique_prompts)
+            index_by_prompt[prompt] = idx
+            unique_prompts.append(prompt)
+        inverse.append(idx)
+
+    image_inputs = processor(images=images, return_tensors="pt")
+    image_inputs = {k: v.to(device=device, non_blocking=True) for k, v in image_inputs.items()}
+    text_inputs = processor(
+        text=unique_prompts,
+        padding="max_length",
+        truncation=True,
+        max_length=77,
+        return_tensors="pt",
+    )
+    text_inputs = {k: v.to(device=device, non_blocking=True) for k, v in text_inputs.items()}
+    inverse_idx = torch.tensor(inverse, dtype=torch.long).to(device=device, non_blocking=True)
+
+    image_embs = _normalize_clip_features(model.get_image_features(**image_inputs), "image")
+    unique_text_embs = _normalize_clip_features(model.get_text_features(**text_inputs), "text")
+    text_embs = unique_text_embs.index_select(0, inverse_idx)
+
+    logit_scale = model.logit_scale.exp().float() / scale_divisor
+    scores = logit_scale * (text_embs * image_embs).sum(dim=-1)
+    return scores.cpu().tolist()
 
 
 def image_to_data_url(image: "Image.Image", format: str = "JPEG", quality: int = 95) -> str:

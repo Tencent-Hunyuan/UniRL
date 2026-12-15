@@ -13,6 +13,8 @@ Text encoding and both VAEs stay frozen. The default `false` preserves existing 
 
 ## Gotchas
 
+- **Diffusers floor (`diffusers>=0.40.0`) and 2-D `timestep_indices` adapter (`_compat.py`).**
+  `MiniMaxH3Transformer3DModel`, `AutoencoderKLMiniMaxH3`, `AutoencoderKLMiniMaxH3Audio`, and the layout helpers under `diffusers.modular_pipelines.minimax_h3` come directly from `diffusers>=0.40.0`. Upstream `MiniMaxH3Transformer3DModel.forward` only accepts 1-D `(seq_len,)` `timestep_indices` via `index_select`; `enable_batched_timestep_indices()` leaves the 1-D path untouched and adds a signature-fingerprinted 2-D `(batch_size, seq_len)` branch so `batch_replay_steps: true` can batch multiple SDE steps in one forward (`DELETE-WHEN`: upstream `MiniMaxH3Transformer3DModel.forward` natively accepts 2-D `[B, seq_len]` `timestep_indices`). Re-verify `_compat.py` against upstream if `_require_signature` raises on a `diffusers` upgrade.
 - **Block training is not whole-transformer training.** Report the frozen peripheral weights
   and trainable parameter count when comparing against LoRA.
 - **The original mixed precision layout is retained.** Keep `root_wrap: false` and
