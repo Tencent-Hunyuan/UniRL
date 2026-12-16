@@ -239,15 +239,11 @@ class BaseTrainer:
             prometheus_port=cfg.get("prometheus_port"),
             prometheus_addr=cfg.get("prometheus_addr"),
         )
-        try:
-            if self.wandb_logger.initialized:
-                logger.info("WandB initialized: project=%s run=%s", project, cfg.get("run_name"))
+        if self.wandb_logger.initialized:
+            logger.info("WandB initialized: project=%s run=%s", project, cfg.get("run_name"))
 
-            if self._memory_monitor is not None:
-                self._memory_monitor.install(self)
-        except BaseException:
-            self.wandb_logger.finish()
-            raise
+        if self._memory_monitor is not None:
+            self._memory_monitor.install(self)
 
     def _drop_decoded(
         self,

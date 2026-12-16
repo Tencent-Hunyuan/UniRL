@@ -227,7 +227,7 @@ def _wrap_step_logger(trainer: Any) -> None:
 
 
 class UniRLWandBLogger:
-    """WandB logger for unirl training."""
+    """Log training metrics to W&B, TensorBoard, and Prometheus on the driver."""
 
     def __init__(
         self,
@@ -248,7 +248,7 @@ class UniRLWandBLogger:
         prometheus_port: Optional[int] = None,
         prometheus_addr: Optional[str] = None,
     ):
-        """Initialize WandB logger."""
+        """Initialize the requested logging destinations."""
         self.project = project
         self.run_name = run_name
         self.entity = entity
@@ -287,8 +287,9 @@ class UniRLWandBLogger:
                 from unirl.utils.prometheus_metrics import PrometheusMetrics
 
                 self._prometheus = PrometheusMetrics(prometheus_port, prometheus_addr)
-            except Exception as e:
-                module_logger.warning("Failed to start Prometheus exporter: %s", e)
+            except Exception:
+                self.finish()
+                raise
 
     @property
     def initialized(self) -> bool:

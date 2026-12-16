@@ -1,5 +1,6 @@
 """Serve the driver's latest scalar steps from a run-local Prometheus registry."""
 
+import logging
 import re
 from threading import Lock
 
@@ -18,14 +19,15 @@ class PrometheusMetrics:
         registry = CollectorRegistry(support_collectors_without_names=True)
         registry.register(self)
         self._server, _ = start_http_server(port, addr="127.0.0.1" if addr is None else addr, registry=registry)
+        logging.getLogger(__name__).info("Prometheus metrics listening on %s", self._server.server_address)
 
-    def update(self, step_key: str, step: int, scalars: dict[str, float]) -> None:
+    def update(self, axis: str, step: int, scalars: dict[str, float]) -> None:
         with self._lock:
-            values = self._latest.setdefault(step_key, {})
-            if values.get(step_key) != step:
+            values = self._latest.setdefault(axis, {})
+            if values.get(axis) != step:
                 values.clear()
             values.update(scalars)
-            values[step_key] = step
+            values[axis] = step
 
     def collect(self):
         """Build gauge families on the scrape thread from a consistent snapshot."""
