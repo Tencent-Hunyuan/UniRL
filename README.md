@@ -84,6 +84,7 @@ rollout engine, and restriction per model — in
 | FLUX.2-Klein (4B / 9B) | Image diffusion | Text → Image / Text + Image → Image | [`flux2_klein_trainside`](examples/diffusion/flux2_klein/flux2_klein_trainside.yaml) | ✅ |
 | Z-Image | Image diffusion | Text → Image | [`z_image_trainside`](examples/diffusion/z_image/z_image_trainside.yaml) | ✅ |
 | Boogu-Image-0.1 | Image diffusion | Text → Image | [`boogu_image_trainside`](examples/diffusion/boogu_image/boogu_image_trainside.yaml) | ✅ trainside only |
+| FLUX.3 Image Klein Base | Image diffusion | Text → Image | [`flux3_klein_trainside`](examples/diffusion/flux3_klein/flux3_klein_trainside.yaml) | ✅ trainside only |
 | WAN 2.1 | Video diffusion | Text / Image → Video | [`wan21_t2v`](examples/diffusion/wan21/wan21_t2v.yaml) | ✅ |
 | WAN 2.2 (A14B) | Video diffusion | Text / Image → Video | [`wan22_t2v_14b`](examples/diffusion/wan22/wan22_t2v_14b.yaml) | ✅ |
 | WAN 2.2 V2V | Video diffusion | Video → Video | [`wan22_v2v_14b`](examples/diffusion/wan22_v2v/wan22_v2v_14b.yaml) | ✅ trainside only |
