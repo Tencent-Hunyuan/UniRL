@@ -23,3 +23,21 @@ Text encoding and both VAEs stay frozen. The default `false` preserves existing 
 - **Validated hardware envelope (256x384, 124 frames, 10 CPSSDE steps, Torch 2.13 + cu130).**
   - `2×8` (`16` GPUs): steady-state peaks at `55.74 GiB` allocated (`58.06 GiB` reserved) with `activation_offload: false` and `54.99 GiB` allocated (`57.71 GiB` reserved) with `activation_offload: true`, fitting both `2×8 H20 (95 GiB)` and `2×8 H100/A100 (80 GiB)`; 16-rank `dcp` save (`275 GB`) and resume are verified, and all 600 trainable tensors maintain finite non-zero gradients above `adam_epsilon: 1e-12` (median RMS `5.1e-9`).
   - `1×8` (`8` GPUs): single-node `1×8 H20 (95 GiB)` completes all 10 SDE steps at `92.56 GiB` allocated (`93.60 GiB` reserved) when `backend.fsdp_cfg.activation_offload: true` is enabled; `1×8 80 GiB` nodes do not fit sharded `bf16` weights + `fp32` master/grad/AdamW states plus activations without CPU optimizer offload.
+- **Keyframe condition rows travel from rollout to replay; they are never recomputed.**
+  `MiniMaxH3KeyframeCondition.rows` holds the fp32 rows noised at rollout, and
+  `MiniMaxH3DiffusionStep.predict_noise` prepends exactly those in `generate`, `replay` and
+  `predict_noise_at_step`. diffusers 0.40.0 and vLLM-Omni 0.28 differ in condition noise and
+  second-keyframe resize, so rows recomputed on the train side silently break the replay log-prob ratio.
+- **Condition rows run at the target video timestep.** `row_timestep_plan` gives them `1 - sigma`; the
+  released model runs them at `max(1 - sigma, 0.999)`. Until #391 step 2 lands, the transformer is told the
+  keyframe rows are as noisy as the target, so an fl2va rollout is not the released model's FL2VA conditioning
+  and no recipe may enable fl2va. `DELETE-WHEN:` #391 step 2 lands.
+- **A batch with `keyframes` needs an entry for every sample.** A t2va sample's entry is anchors `()`,
+  `torch.empty(0, 96)` fp32 rows and all-text tags, which `build_layout` turns into exactly the t2va layout.
+  A producer emits an entry for every sample or for none; `MiniMaxH3Conditions` rejects a `keyframes` sample
+  count that differs from `text`, and `Batch.concat` (#582) rejects a `Part.conditions` merge in which a
+  non-empty sample lacks the `keyframes` key, which would otherwise shift every later sample onto the next
+  sample's entry.
+- **`text_token_tags` stay on the CPU as unpadded layout metadata.** Training input alignment moves keyframe
+  rows to the model device and keeps the tags on the host for replay and NFT. `trim_text_padding` must run
+  before `build_layout`, which checks the tag length against the trimmed text.
