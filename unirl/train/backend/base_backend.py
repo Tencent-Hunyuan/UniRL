@@ -120,7 +120,7 @@ class BaseFSDP2Backend(Remote):
                 bias=lora_cfg.bias,
                 task_type=lora_cfg.task_type,
             )
-            # Frozen sibling adapters (e.g. OPD teachers) — see ../readme.md Gotchas.
+            # Frozen sibling adapters (e.g. OPD teachers) — see ../README.md Gotchas.
             self._frozen_adapters = FrozenAdapters.inject(model, lora_cfg.frozen_adapters)
         if ema_cfg is not None:
             shadow = inject_mirror(model, prefix=ema_cfg.shadow_prefix)

@@ -40,19 +40,33 @@ not just three-tensor arithmetic.
   `TrainStack`. Per rollout the stack runs `prepare_segment` once (freeze the π_old
   anchor), then `num_updates_per_batch` optimizer steps over disjoint mini-batches,
   each a micro-batch loop of `compute_loss_and_backward`.
-- **`compute_loss_and_backward` is pure ratio/quadratic math.** It delegates the
-  whole forward — CFG batching, noise prediction, SDE stepping — to
-  `stage.replay(...)` and gets back `new_logp` (DiffusionNFT is the exception: it runs its own
-  dual-adapter loop via `predict_noise_at_step`). The families: GRPO is a
-  PPO-clipped ratio (`flowgrpo.py` / `grpo.py`); FlowDPPO masks `-A·r` by a
-  Gaussian-KL-vs-advantage criterion (`flowdppo.py`); DiffusionNFT is a dual-adapter
-  reconstruction MSE (`diffusionnft.py`); DRPO is a token-adaptive SPO quadratic (`drpo.py`);
-  DiffusionOPD is the teacher-anchored family — a per-step Gaussian KL against frozen
-  teacher LoRA adapters (backend-owned `frozen_adapters`), distillation rather than RL:
-  it ignores advantages and picks its teacher from the batch's `metadata["domain"]`
-  (`diffusionopd.py`). AROPD is its AR sibling — a gap-weighted stop-gradient policy
-  gradient over the student's own sampled tokens against one frozen-LoRA same-backbone
-  teacher (`aropd.py`).
+- **`compute_loss_and_backward` is pure ratio/quadratic/distillation/SFT math.**
+  Replay-based RL/OPD objectives delegate the trajectory forward — CFG batching,
+  noise prediction, SDE stepping — to `stage.replay(...)` and read the replay
+  outputs their objective needs (`new_logp` for ratio/policy-gradient families,
+  plus `values` in `PPO`, and `prev_sample_means` for `FlowDPPO`, `DiffusionOPD`,
+  and `BagelFlowUniGRPO`'s RatioNorm; `BagelFlowUniGRPO` additionally calls
+  `predict_velocity_at` for policy/reference velocity MSE when `mse_weight > 0`).
+  Direct noise/velocity objectives bypass replay entirely (`DiffusionNFT`,
+  `DiffusionART`, and `FlowMatchSFT` call `predict_noise_at_step`;
+  `Cosmos3JointFlowMatchSFT` calls `predict_velocity`). The implemented modules:
+  - *Policy-ratio / clipped RL:* `flowgrpo.py` (`FlowGRPO`), `bagel_flow_unigrpo.py`
+    (`BagelFlowUniGRPO`, FlowGRPO + velocity-MSE regularization), `grpo.py` (`GRPO`),
+    `gspo.py` (`GSPO`, sequence-level ratio clipping), `ppo.py` (`PPO`, per-token
+    GAE with clipped value head).
+  - *Divergence-regularized / masked RL:* `flowdppo.py` (`FlowDPPO`, Gaussian-KL
+    masking), `dppo.py` (`DPPO`), `cppo.py` (`CPPO`, cumulative prefix divergence),
+    `drpo.py` (`DRPO`, token-adaptive SPO quadratic).
+  - *Forward-process / regression RL:* `diffusionnft.py` (`DiffusionNFT`, dual-adapter
+    reconstruction MSE), `diffusionart.py` (`DiffusionART`, aggregation-first frozen-target
+    velocity regression; see section below).
+  - *On-policy distillation (`requires_advantages = False`):* `diffusionopd.py`
+    (`DiffusionOPD`, per-step Gaussian KL against domain-selected frozen teacher LoRA
+    adapters), `aropd.py` (`AROPD`, gap-weighted stop-gradient reverse-KL over student
+    sampled tokens against a frozen-LoRA teacher).
+  - *Supervised fine-tuning (`requires_advantages = False`):* `sft.py` (`SFT`,
+    `FlowMatchSFT`), `cosmos3_sft.py` (`Cosmos3JointFlowMatchSFT`, joint video/action
+    flow matching).
 - **The anchor contract — the subtle part.** bf16 forwards are batch-shape
   sensitive, so a π_old anchor computed at a different geometry than `new_logp`
   drifts the on-policy ratio off 1 (and FlowDPPO's KL off 0). Algorithms just declare
@@ -106,7 +120,7 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   per-sequence values. `loss_mask`-inactive tokens never enter a denominator, and a fully-masked
   sequence still counts as one sequence that contributes 0. GSPO is sequence-level and takes no
   `loss_agg_mode`. `TrainStack` and the `UnifiedModelTrainStack` AR track share the resolution
-  (`StageAlgorithm.loss_units` → `train/stack/loss_scale.py`); `train/readme.md` Gotchas define
+  (`StageAlgorithm.loss_units` → `train/stack/loss_scale.py`); `train/README.md` Gotchas define
   "one update" per stack (an accumulation window averages its parts) and the zero-token behaviour.
 - **AR `sampling_temperature` must equal the rollout `sampling.temperature`** —
   `ARStage.replay` rescales logits by it (`log_softmax(logits / T)`) to match SGLang's

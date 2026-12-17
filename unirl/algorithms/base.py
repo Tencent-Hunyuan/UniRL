@@ -339,7 +339,7 @@ def require_replay_anchor_for_batched_replay(stage: Any, old_logp_source: str, *
 
 @dataclass(frozen=True)
 class LossNorm:
-    """One update's loss denominator for one track; see ``train/readme.md`` Gotchas."""
+    """One update's loss denominator for one track; see ``train/README.md`` Gotchas."""
 
     denominator: float  # DP-global loss units over the update
     grad_world: int  # ranks FSDP averages gradients over
