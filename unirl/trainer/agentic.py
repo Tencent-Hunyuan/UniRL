@@ -14,7 +14,7 @@ from omegaconf import DictConfig
 
 from unirl.config.validation import validate_memory_saver_contract
 from unirl.distributed.group.placement import placement, remote
-from unirl.distributed.tensor import hydrate
+from unirl.reward.service import score_and_attach
 from unirl.rollout.manager import RolloutManager, required_worker_concurrency, validate_worker_inflight
 from unirl.train.stack import TrainStepResult
 from unirl.trainer.base import (
@@ -27,6 +27,7 @@ from unirl.trainer.hydra import parse_hydra_cfg, remote_hydra
 from unirl.types.advantages import finite_mean_std
 from unirl.types.primitives import Texts
 from unirl.types.sample import Part, Sample, _part_with_field
+from unirl.types.sample_id import child_id
 from unirl.types.sampling import BaseSamplingParams, total_samples_per_prompt
 from unirl.utils.graceful_shutdown import run_with_timeout
 
@@ -184,7 +185,7 @@ class AgenticTrainer(BaseTrainer):
             rollout_id,
             allowed_primitives={"text"},
             caller="AgenticTrainer._build_request_sample",
-            control={"ar": {"stop": list(self._stop)}},
+            control={"ar": {"stop": list(self._stop), "no_stop_trim": True}},
         )
 
     def _collect_groups(self, requests: Sample) -> List[List[Sample]]:
@@ -219,6 +220,7 @@ class AgenticTrainer(BaseTrainer):
             trajectories,
             rewards,
             advantages,
+            group_sizes=[len(group) for group in groups],
             rollout_id=rollout_id,
             training_progress=training_progress,
             t0=t0,
@@ -267,11 +269,11 @@ class AgenticTrainer(BaseTrainer):
             .fork(1, sampling_params=ar_sampling)
             .with_filled_frontier(primitives={"text": Texts(texts=predictions)})
         )
-        scored = self.reward.score_and_attach(scoring)
+        scored = score_and_attach(self.reward, scoring)
         scored_rewards = scored.parts[-1].rewards
         if scored_rewards is None:
             raise RuntimeError("reward service returned no rewards")
-        values = hydrate(scored_rewards).to(torch.float32).flatten()
+        values = scored_rewards.to(torch.float32).flatten()
         if values.numel() != score_count + score_padding:
             raise RuntimeError(
                 f"reward service returned {values.numel()} rewards for {score_count + score_padding} scoring rows"
@@ -292,6 +294,7 @@ class AgenticTrainer(BaseTrainer):
 
     def _group_advantages(self, groups: List[List[Sample]], rewards: torch.Tensor) -> torch.Tensor:
         advantages = torch.zeros_like(rewards, dtype=torch.float32)
+        rewards = rewards.to(torch.float64)
         offset = 0
         for group in groups:
             end = offset + len(group)
@@ -311,12 +314,14 @@ class AgenticTrainer(BaseTrainer):
         rewards: torch.Tensor,
         advantages: torch.Tensor,
         *,
+        group_sizes: List[int],
         rollout_id: int,
         training_progress: float,
         t0: float,
     ) -> Tuple[TrainStepResult, float]:
         finite = torch.isfinite(rewards)
         mean_reward = float(rewards[finite].mean().item()) if bool(finite.any()) else 0.0
+        group_finite = [chunk.sum().item() for chunk in finite.split(group_sizes)]
 
         train_parts: List[Part] = []
         for i, trajectory in enumerate(trajectories):
@@ -364,7 +369,7 @@ class AgenticTrainer(BaseTrainer):
             result = TrainStepResult(0.0, 0.0, 0.0, False, [], {}, optimizer_updates=0)
             train_rows = 0
 
-        log_sample = self._build_log_sample(trajectories, rewards, advantages, rollout_id)
+        log_sample = self._build_log_sample(trajectories, rewards, advantages)
         self.wandb_logger.log_rollout_step(
             rollout_id,
             result,
@@ -376,6 +381,9 @@ class AgenticTrainer(BaseTrainer):
                 "agent/failed_trajectories": int((~finite).sum().item()),
                 "agent/overflow_trajectories": statuses["overflow"],
                 "agent/train_rows": train_rows,
+                "agent/rollout_groups": len(group_finite),
+                "agent/no_finite_reward_groups": group_finite.count(0),
+                "agent/single_finite_reward_groups": group_finite.count(1),
             },
         )
         return result, mean_reward
@@ -385,28 +393,33 @@ class AgenticTrainer(BaseTrainer):
         trajectories: List[Sample],
         rewards: torch.Tensor,
         advantages: torch.Tensor,
-        rollout_id: int,
     ) -> Sample:
         if len(trajectories) != rewards.numel() or rewards.numel() != advantages.numel():
             raise RuntimeError("trajectory/reward/advantage cardinality mismatch")
         finite = torch.isfinite(rewards)
-        count = int(finite.sum().item())
-        if count == 0:
+        child_counts: Dict[str, int] = {}
+        child_ids: List[str] = []
+        for trajectory, keep in zip(trajectories, finite.tolist()):
+            if not keep:
+                continue
+            roots = list(dict.fromkeys(trajectory.root_group_ids(0)))
+            if len(roots) != 1:
+                raise RuntimeError(f"terminal trajectory must carry exactly one root; got {roots}")
+            j = child_counts.get(roots[0], 0)
+            child_counts[roots[0]] = j + 1
+            child_ids.append(child_id(roots[0], j))
+        if not child_ids:
             return Sample(parts=[])
 
-        ar_sampling = self.sampling_params["ar"]
-        root = Part.input(
-            [f"log{rollout_id}:{i}" for i in range(count)],
-            primitives={"text": Texts(texts=[""] * count)},
+        root = Part.input(list(child_counts), primitives={"text": Texts(texts=[""] * len(child_counts))})
+        frontier = Part(
+            sample_ids=child_ids,
+            primitives={"text": Texts(texts=[""] * len(child_ids))},
+            rewards=rewards[finite].to(torch.float32),
+            advantages=advantages[finite].to(torch.float32),
+            sampling_params=self.sampling_params["ar"],
         )
-        sample = (
-            Sample.request(root)
-            .fork(1, sampling_params=ar_sampling)
-            .with_filled_frontier(primitives={"text": Texts(texts=[""] * count)})
-        )
-        frontier = _part_with_field(sample.parts[-1], "rewards", rewards[finite].to(torch.float32))
-        frontier = _part_with_field(frontier, "advantages", advantages[finite].to(torch.float32))
-        return sample.with_parts([*sample.parts[:-1], frontier])
+        return Sample(parts=[root, frontier])
 
     def _pad_to_dp_multiple(self, part: Part) -> Part:
         dp_size = self.stack.dp_size

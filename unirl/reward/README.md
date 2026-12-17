@@ -6,7 +6,7 @@
 > Full map: [`../README.md`](../README.md).
 
 <div align="center">
-  <img src="../../assets/reward-flow-new.png" alt="UniRL reward: RewardService.score_and_attach turns the rollout output (decoded image or text) into a per-sample reward via exactly one backend — local is a single in-process scorer (PickScore, CLIP, HPS, OCR, GenEval2, …) while remote is an HTTP server that runs a panel of reward models (required_rewards) and weight-aggregates them (weighted_sum, mean, min, max) into one reward plus the per-model breakdown; the trainer then z-scores that reward into the advantage" width="100%">
+  <img src="../../assets/reward-flow-new.png" alt="UniRL reward: score_and_attach turns the rollout output (decoded image or text) into a per-sample reward via exactly one backend — local is a single in-process scorer (PickScore, CLIP, HPS, OCR, GenEval2, …) while remote is an HTTP server that runs a panel of reward models (required_rewards) and weight-aggregates them (weighted_sum, mean, min, max) into one reward plus the per-model breakdown; the trainer then z-scores that reward into the advantage" width="100%">
 </div>
 
 *One `RewardService` wraps **one backend**: a single in-process scorer (local) or a remote HTTP server that runs and weight-aggregates a **panel** of reward models. The per-sample reward it attaches is what the trainer z-scores into the advantage.*
@@ -62,7 +62,7 @@ RL is only as good as its reward signal, and two things about that signal are
 easy to get wrong — so this module owns both:
 
 - **One interface over many scorers.** Local or remote, image/video/text, the
-  trainer always calls the same `score_and_attach(sample)` and never touches a
+  trainer always calls the same `score_and_attach(reward, sample)` and never touches a
   backend. Swapping PickScore for a remote multi-reward server is a recipe change,
   not a code change.
 - **A bad reward must stop the step, not poison it.** A single NaN, null, or
@@ -72,16 +72,20 @@ easy to get wrong — so this module owns both:
 
 ## How it works
 
-Everything goes through one method, `RewardService.score_and_attach(sample)`
-(`service.py`). It runs per DP shard (sharding the Sample by prompt-tree), so it
-never mutates the input Sample — it returns a fresh one. Per call it:
+Everything goes through one function, `score_and_attach(reward, sample)`
+(`service.py`). It runs where the Sample lives — the driver for a reward Handle, the
+worker for `RewardStack`'s local sibling — and sends only the scoring payload through
+the `RewardService.score(request)` RPC, so segments, encoded conditions, and other
+training fields never cross to the reward workers. It never mutates the input Sample —
+it returns a fresh one sharing every non-reward field. Per call it:
 
 1. **Refuses precomputed rewards** — raises if the frontier Part already has
    `rewards` (actor-side scoring is the only writer).
 2. **Builds the request** — pairs the frontier's generated media with its aligned
-   prompts and non-text conditioning.
-3. **Scores** — hands a typed `RewardRequest` to `backend.compute_rewards`, getting
-   back rewards, per-component rewards, and per-sample success flags.
+   prompts and non-text conditioning in a row-aligned `RewardRequest`.
+3. **Scores per DP shard** — `RewardRequest` is a `Batch`, so `score` DP-shards
+   frontier rows and hands each shard to `backend.compute_rewards`, getting back
+   rewards, per-component rewards, and per-sample success flags.
 4. **Fails fast** — raises and names the sample if any failed.
 5. **Applies the AR truncation policy** — only when the scored Part is a
    variable-length AR generation (fixed-length AR media such as Janus-Pro image
@@ -90,7 +94,12 @@ never mutates the input Sample — it returns a fresh one. Per call it:
    `max_new_tokens`, `keep` preserves the scorer result, and `soft` adds a
    penalty that grows linearly over the last `overlong_buffer_len` tokens,
    scaled by `overlong_penalty_factor`.
-6. **Attaches** `rewards` + `component_rewards` and returns the Sample.
+6. **Attaches** the merged `rewards` + `component_rewards` and returns the Sample.
+
+Pointwise backends score rows independently, so splitting a GRPO group across reward
+shards is safe; group backends such as `PairwiseRewardBackend` set
+`requires_complete_groups = True` and require contiguous prompt groups aligned with
+reward DP shards.
 
 A backend is just `compute_rewards(request) -> RewardResponse`. Local scorers
 (`local/`) subclass `LocalRewardBackend` and implement `_compute_model_rewards`;
@@ -110,16 +119,17 @@ concatenates the scored Parts back into one Sample. The driver then skips
 ```yaml
 reward_stack:
   _target_: unirl.reward.stack.RewardStack
-  micro_batch_size: 8      # rows per micro; a micro can be one row unless the engine packs whole groups
+  micro_batch_size: 8      # rows per micro; whole-group engines/rewards can extend the boundary
   overlap: false           # true: score each micro on a thread while the next ones generate
 ```
 
-A micro can be as small as one row. The exception is an engine that packs a whole
+A micro can be as small as one row. An engine that packs a whole
 `samples_per_prompt` group into one request (the vLLM-Omni SD3 and Qwen-Image t2i
-adapters), which the engine reports through `packs_groups`; there a micro is
+adapters) reports this through `packs_groups`; there a micro is
 extended to the end of the group it would otherwise split, so the group is the floor.
 vLLM-Omni BAGEL packs whatever contiguous siblings a micro holds, so it, SGLang and the
-trainside engine take micros of any size.
+trainside engine take micros of any size unless the reward backend sets
+`requires_complete_groups`, as `PairwiseRewardBackend` does.
 
 It pays for a reward that costs real time relative to generation, which in practice
 means one served from other GPUs: colocated with PickScore the stack recovers 0.15 s of a
@@ -149,6 +159,47 @@ no-stack path; `gc.collect` alone recovers it, `empty_cache` alone does not. The
 per-rank split (`reward stack timing: ... generate_s=<max>/<mean> score_s=... wall_s=...`)
 and adds `stack_generate` / `stack_score` to the perf phases; the driver-side `generate`
 and `reward` timers do not fire under the stack.
+
+### Pairwise feedback
+
+The [SD3 DiffusionART pairwise recipe](../../examples/diffusion/sd3/sd3_diffusionart_pairwise.yaml)
+compares two candidates per prompt (`K=2`). Set `PAIRWISE_JUDGE_ENDPOINT` to the full
+OpenAI-compatible chat completions URL and `PAIRWISE_JUDGE_MODEL` to a multimodal model
+that accepts two images. For a protected endpoint, set `PAIRWISE_JUDGE_API_KEY` in the
+reward workers' environment. Run from the repo root:
+
+```bash
+bash examples/run_experiment_single_node.sh diffusion/sd3/sd3_diffusionart_pairwise
+```
+
+[`PairwiseImageJudge`](pairwise.py) sends each prompt and both generated images in one
+request. It accepts `A`, `B`, or `TIE`. Failed or malformed replies abort scoring.
+This judge supports text-to-image generation without conditioning media.
+
+For a pointwise model such as PickScore, set `reward.backend.judge` to the following
+mapping in place of the HTTP judge. `ScalarComparisonJudge` scores each candidate
+independently and compares the two finite scores. Equal scores yield a tie.
+For variable-length AR text, set `reward.truncated_reward: keep`. Scoring rejects
+per-candidate truncation penalties because they can change a winner or break a tie.
+
+```yaml
+judge:
+  _target_: unirl.reward.pairwise.ScalarComparisonJudge
+  backend:
+    _target_: unirl.reward.local.pickscore.PickScoreRewardScorer
+    base_device: cuda
+    config:
+      _target_: unirl.reward.local.pickscore.PickScoreSpec
+```
+
+Each candidate enters exactly one comparison within its parent prompt. A winner
+receives 1, a loser 0, and both candidates in a tie receive 0.5. DiffusionART
+uses these labels in its usual covariance. The mean label is always 0.5 over a
+complete group. The scorer marks the rewards as pairwise so ART can keep tied
+rows at the old velocity whenever the rollout contains a decisive comparison.
+To measure absolute quality, add a separate scalar scorer under
+`eval_rewards` and set a positive `eval_interval` (for example, `eval_interval: 20`).
+The default interval of zero disables periodic evaluation and its extra scorers.
 
 ### Managed image scorers
 
@@ -199,6 +250,16 @@ new remote reward needs no UniRL code — add it to the server and list its name
 
 ## Gotchas
 
+- **Pairwise scoring requires complete parent-prompt groups at the reward worker.**
+  `RewardService.score` shards `RewardRequest` into contiguous equal chunks (keep
+  `batch_size` divisible by `reward.dp_size` and siblings contiguous); `RewardStack`
+  extends micro boundaries to retain all siblings, including interleaved groups. A direct
+  partial request fails even if its candidate count is even. Keep train and eval
+  `samples_per_prompt` equal to the even `group_size`. Candidate IDs must be
+  unique and supplied group IDs must match their parents. The judge receives
+  adjacent pairs; the backend restores labels to input row order. Pairing uses
+  sorted candidate IDs and a private RNG seeded by the parent ID and `seed`,
+  so the same IDs retain their partners across row order and DP placement.
 - **`reward_stack:` is colocate-only and DP-only** — the trainer rejects `layout:
   separate`, `reward_fraction > 0`, `reward_resident: false`, `sp_size > 1` and
   `tp_size > 1`: the stack needs the engine and the reward as in-process siblings, it
@@ -219,16 +280,17 @@ new remote reward needs no UniRL code — add it to the server and list its name
   CPU-side work overlaps; the thread pays off for a remote scorer.
 - **A non-finite/missing reward fails the whole step, by design** — fix the scorer.
   `raise_on_failure=False` (remote only) does *not* let training continue on it: the
-  backend returns zeros with `successes=[False]`, and `score_and_attach`'s fail-fast
+  backend returns zeros with `successes=[False]`, and `RewardService.score`'s fail-fast
   then raises on those flags anyway. So it can't silently zero-poison a group; leave
   it `True`.
-- **`monitor_rewards` scores a remote component without training on it.** Each name must
-  also be in `required_rewards`, so the server still scores it. The client leaves it out of
-  the `aggregation_method` input and the `weighted_sum` weight total, and reports it in
-  `component_rewards` as `monitor_<name>`, so `required_rewards` cannot also contain that
-  name. A monitor cannot have a `reward_weights` entry, a panel with no training reward is
-  rejected, and a missing or non-finite monitor fails the sample like any other required
-  reward.
+- **`monitor_rewards` scores a remote component without training on it.** A name is listed
+  in `required_rewards` (trains) or in `monitor_rewards` (score-only), never both; a name in
+  both is rejected at config time. The client sends `[*required_rewards, *monitor_rewards]`
+  as the wire `required_rewards`, so the server still scores a monitor. The client leaves it
+  out of the `aggregation_method` input and the `weighted_sum` weight total, and reports it
+  in `component_rewards` as `monitor_<name>`, so `required_rewards` cannot also contain that
+  name. A monitor cannot have a `reward_weights` entry, and a missing or non-finite monitor
+  fails the sample like any training reward.
 - **`input_kind` must match the media** (`image`/`video`/`text`) — it picks which
   decoded key the backend sees. Remote allows only `image`/`video`; local scorers
   may be `text`.

@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Tuple
 
 from unirl.distributed.group.dispatch import Dispatch, distributed
 from unirl.distributed.group.remote import Remote
+from unirl.reward.service import score_and_attach
 from unirl.types.sample import Part, Sample
 from unirl.utils.memory_utils import aggressive_empty_cache
 
@@ -47,12 +48,19 @@ class RewardStack(Remote):
         total = gen.batch_size
         groups = gen.group_ids
         whole_groups = self.rollout.packs_groups
+        complete_groups = self.reward.backend.requires_complete_groups
+        last_rows = {group: row for row, group in enumerate(groups)} if complete_groups else {}
         bounds: List[Tuple[int, int]] = []
         start = 0
         while start < total:
             end = min(start + self.micro_batch_size, total)
             while whole_groups and end < total and groups[end] == groups[end - 1]:
                 end += 1
+            if complete_groups:
+                row = start
+                while row < end:
+                    end = max(end, last_rows[groups[row]] + 1)
+                    row += 1
             bounds.append((start, end))
             start = end
         self._rows, self._micros, self._generate_s, self._score_s = total, len(bounds), 0.0, 0.0
@@ -103,7 +111,7 @@ class RewardStack(Remote):
 
     def _score(self, generated: Sample) -> Sample:
         t0 = time.perf_counter()
-        scored = self.reward.score_and_attach(generated)
+        scored = score_and_attach(self.reward, generated)
         self._score_s += time.perf_counter() - t0
         return scored
 
