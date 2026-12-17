@@ -4,12 +4,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+from functools import partial
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from benchmarks.core import checkpoints, report
-from benchmarks.core.generate import T2I_KWARGS, image_path, read_completions, run_t2i, run_text, server_model, t2i_jobs
+from benchmarks.core.cache import generation_record, input_digest
+from benchmarks.core.generate import (
+    T2I_KWARGS,
+    image_path,
+    read_completions,
+    run_t2i,
+    run_text,
+    server_model_source,
+    t2i_jobs,
+)
 from benchmarks.core.registry import SPECS, BenchmarkSpec, load_items, load_metadata, load_prompts
 from benchmarks.core.score import (
     GRADERS,
@@ -32,6 +43,23 @@ needs the reward service (t2i) and is CPU-only for text. Results land in
 ``<out>/<ckpt-tag>/<benchmark>/`` (images/ or completions.jsonl, scores.jsonl,
 summary.json); ``--report`` renders every summary under ``--out`` as markdown.
 """
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer")
+    return number
+
+
+def _parse_shard(value: str) -> tuple[int, int]:
+    try:
+        index, count = map(int, value.split("/"))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("expected i/n, with 0 <= i < n") from exc
+    if not 0 <= index < count:
+        raise argparse.ArgumentTypeError("expected i/n, with 0 <= i < n")
+    return index, count
 
 
 def _parse_sim_even_batches(value: str) -> tuple[int, int]:
@@ -94,13 +122,15 @@ def _parse_args() -> argparse.Namespace:
         "--num-prompts", type=int, help="truncate the prompt set (smoke runs; summary is flagged as subset)"
     )
     parser.add_argument("--samples-per-prompt", type=int, help="override the benchmark protocol k")
-    parser.add_argument("--batch-size", type=int, default=4, help="t2i images per pipeline call")
-    parser.add_argument("--seed", type=int, default=42, help="t2i base seed (image seed = seed + 1000*prompt + sample)")
-    parser.add_argument("--steps", type=int, help="t2i: num_inference_steps (default: pipeline default)")
+    parser.add_argument("--batch-size", type=_positive_int, default=4, help="t2i images per pipeline call")
+    parser.add_argument("--seed", type=int, help="t2i base seed (default: 42)")
+    parser.add_argument("--steps", type=_positive_int, help="t2i: num_inference_steps (default: pipeline default)")
     parser.add_argument("--guidance", type=float, help="t2i: guidance_scale (default: pipeline default)")
-    parser.add_argument("--height", type=int, help="t2i: image height (default: pipeline default)")
-    parser.add_argument("--width", type=int, help="t2i: image width (default: pipeline default)")
-    parser.add_argument("--shard", default="0/1", help="t2i generate: 'i/n' to split work across n processes")
+    parser.add_argument("--height", type=_positive_int, help="t2i: image height (default: pipeline default)")
+    parser.add_argument("--width", type=_positive_int, help="t2i: image width (default: pipeline default)")
+    parser.add_argument(
+        "--shard", type=_parse_shard, default="0/1", help="t2i generate: 'i/n' to split work across n processes"
+    )
     parser.add_argument(
         "--sim-even-batches",
         metavar="WxB",
@@ -119,7 +149,7 @@ def _parse_args() -> argparse.Namespace:
         default="Qwen/Qwen3-VL-8B-Instruct",
         help="local geneval2 scorer model id/path (used with --local-geneval2)",
     )
-    parser.add_argument("--concurrency", type=int, default=8, help="text: concurrent requests to --endpoint")
+    parser.add_argument("--concurrency", type=_positive_int, default=8, help="text: concurrent requests to --endpoint")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, touch nothing")
     return parser.parse_args()
 
@@ -134,17 +164,21 @@ def _write_summary(
     tag: str,
     args,
     *,
+    generation: Optional[Dict],
     n_prompts: int,
     k: int,
     metrics: Dict,
     n_scored: int,
     n_errors: int,
 ) -> None:
+    if generation is None:
+        print(f"[score] {bench_dir}: legacy cache, generation source is unverified")
     summary = {
         "benchmark": spec.name,
         "ckpt": tag,
-        "base": args.ckpt,
-        "adapter": args.lora,
+        "base": generation["model"] if generation else None,
+        "adapter": generation.get("adapter") if generation else None,
+        "generation_verified": generation is not None,
         "n_prompts": n_prompts,
         "samples_per_prompt": k,
         "n_scored": n_scored,
@@ -156,35 +190,60 @@ def _write_summary(
     print(f"[done] {spec.name}: " + "  ".join(f"{k_}={v:.4f}" for k_, v in metrics.items()))
 
 
-def _run_t2i_benchmark(spec: BenchmarkSpec, tag: str, args, resolved: Optional[checkpoints.ResolvedCkpt]) -> None:
-    prompts = load_prompts(spec)[: args.num_prompts or None]
+def _run_t2i_benchmark(spec: BenchmarkSpec, tag: str, args) -> None:
+    prompts = load_prompts(spec)
     k = args.samples_per_prompt or spec.samples_per_prompt
     bench_dir = _bench_dir(Path(args.out), tag, spec)
     images_dir = bench_dir / "images"
+    score_only = args.stage == "score"
+    if not score_only and not args.dry_run and not args.ckpt:
+        raise SystemExit(f"{spec.name}: --ckpt is required to generate images")
+    overrides = {T2I_KWARGS[key]: value for key, value in vars(args).items() if key in T2I_KWARGS and value is not None}
+    gen_kwargs = {**spec.gen, **overrides}
+    if args.guidance is not None and not math.isfinite(args.guidance):
+        raise SystemExit("--guidance must be finite")
+    if not score_only and spec.t2i_linspace_sigmas and gen_kwargs.get("num_inference_steps", 0) <= 0:
+        raise SystemExit(f"{spec.name}: linspace_sigmas requires positive num_inference_steps")
+    seed = 42 if args.seed is None else args.seed
+    expected = {"benchmark": spec.name, "inputs_sha256": input_digest(prompts)}
+    if args.ckpt:
+        expected["model"] = checkpoints.source_id(args.ckpt)
+    if args.lora or not score_only:
+        expected["adapter"] = str(Path(args.lora).resolve()) if args.lora else None
+    if score_only:
+        expected.update(overrides)
+        if args.seed is not None:
+            expected["seed"] = args.seed
+    else:
+        expected.update(
+            gen_kwargs, seed=seed, prompt_seed=spec.t2i_prompt_seed, linspace_sigmas=spec.t2i_linspace_sigmas
+        )
+    cache_record = partial(generation_record, bench_dir, expected, score_only=score_only)
+    generation = cache_record()
+    prompts = prompts[: args.num_prompts or None]
     if args.dry_run:
-        missing = len(t2i_jobs(prompts, images_dir, k))
+        missing = len(t2i_jobs(prompts, images_dir, k, args.shard))
         print(
             f"[plan] {spec.name}: {len(prompts)} prompts × {k} → {missing} images to generate; rewards={list(spec.rewards) or 'external'}"
         )
         return
     if args.stage in ("all", "generate"):
-        if resolved is None:
-            raise SystemExit(f"{spec.name}: --ckpt is required to generate images")
-        gen_kwargs = dict(spec.gen)
-        gen_kwargs.update({T2I_KWARGS[k_]: v for k_, v in vars(args).items() if k_ in T2I_KWARGS and v is not None})
-        shard = tuple(int(x) for x in args.shard.split("/"))
+        resolved = checkpoints.resolve(args.ckpt, args.lora, Path(args.out))
         run_t2i(
             prompts,
             images_dir,
             resolved,
             samples_per_prompt=k,
             batch_size=args.batch_size,
-            seed=args.seed,
+            seed=seed,
             gen_kwargs=gen_kwargs,
-            shard=shard,
+            publish_generation=partial(cache_record, publish=True),
+            shard=args.shard,
             linspace_sigmas=spec.t2i_linspace_sigmas,
             prompt_seed=spec.t2i_prompt_seed,
         )
+        if generation is None:
+            generation = cache_record()
     if args.stage in ("all", "score"):
         if not spec.rewards:
             print(f"[score] {spec.name} is scored externally — see benchmarks/{spec.name}/README.md")
@@ -202,6 +261,8 @@ def _run_t2i_benchmark(spec: BenchmarkSpec, tag: str, args, resolved: Optional[c
                     missing += 1
         if missing:
             raise SystemExit(f"{spec.name}: {missing} images missing — finish --stage generate (all shards) first")
+        if generation is None:
+            generation = cache_record()
         metadatas = None
         if spec.send_metadata:
             per_prompt = load_metadata(spec)[: args.num_prompts or None]
@@ -230,6 +291,7 @@ def _run_t2i_benchmark(spec: BenchmarkSpec, tag: str, args, resolved: Optional[c
             spec,
             tag,
             args,
+            generation=generation,
             n_prompts=len(prompts),
             k=k,
             metrics=metrics,
@@ -238,22 +300,44 @@ def _run_t2i_benchmark(spec: BenchmarkSpec, tag: str, args, resolved: Optional[c
         )
 
 
-def _run_text_benchmark(spec: BenchmarkSpec, tag: str, args) -> None:
-    items = load_items(spec)[: args.num_prompts or None]
+def _run_text_benchmark(spec: BenchmarkSpec, tag: str, args, model_source: Dict) -> None:
+    items = load_items(spec)
     k = args.samples_per_prompt or spec.samples_per_prompt
     bench_dir = _bench_dir(Path(args.out), tag, spec)
     completions_file = bench_dir / "completions.jsonl"
+    score_only = args.stage == "score"
+    if not score_only and not args.dry_run and not args.endpoint:
+        raise SystemExit(f"{spec.name}: --endpoint is required to generate completions")
+    suffix = spec.gen.get("prompt_suffix", "")
+    expected = {
+        **model_source,
+        "benchmark": spec.name,
+        "inputs_sha256": input_digest([(item["id"], item["problem"]) for item in items]),
+    }
+    params = {k: spec.gen.get(k, v) for k, v in (("temperature", 0.6), ("top_p", 0.95), ("max_tokens", 16384))}
+    if not score_only:
+        expected.update(params, prompt_suffix=suffix)
+    cache_record = partial(generation_record, bench_dir, expected, score_only=score_only)
+    generation = cache_record()
+    items = items[: args.num_prompts or None]
     if args.dry_run:
         print(
             f"[plan] {spec.name}: {len(items)} problems × {k} (avg@{k}), grader={spec.grader}, endpoint={args.endpoint or '<required>'}"
         )
         return
     if args.stage in ("all", "generate"):
-        if not args.endpoint:
-            raise SystemExit(f"{spec.name}: --endpoint is required to generate completions")
         run_text(
-            items, completions_file, args.endpoint, samples_per_prompt=k, gen=spec.gen, concurrency=args.concurrency
+            items,
+            completions_file,
+            args.endpoint,
+            samples_per_prompt=k,
+            request_params={"model": model_source["model"], **params},
+            prompt_suffix=suffix,
+            publish_generation=partial(cache_record, publish=True),
+            concurrency=args.concurrency,
         )
+        if generation is None:
+            generation = cache_record()
     if args.stage in ("all", "score"):
         if not completions_file.exists():
             raise SystemExit(f"{spec.name}: {completions_file} missing — run --stage generate (with --endpoint) first")
@@ -261,6 +345,8 @@ def _run_text_benchmark(spec: BenchmarkSpec, tag: str, args) -> None:
         n_short = sum((item["id"], sample) not in responses for item in items for sample in range(k))
         if n_short:
             raise SystemExit(f"{spec.name}: {n_short} completions missing — rerun --stage generate to fill them")
+        if generation is None:
+            generation = cache_record()
         grader = GRADERS[spec.grader]
         accs = []
         with open(bench_dir / "scores.jsonl", "w") as f:
@@ -270,7 +356,16 @@ def _run_text_benchmark(spec: BenchmarkSpec, tag: str, args) -> None:
                 f.write(json.dumps({"id": item["id"], "acc": acc, "n": k}) + "\n")
         metrics = {"acc": sum(accs) / len(accs)}
         _write_summary(
-            bench_dir, spec, tag, args, n_prompts=len(items), k=k, metrics=metrics, n_scored=len(accs), n_errors=0
+            bench_dir,
+            spec,
+            tag,
+            args,
+            generation=generation,
+            n_prompts=len(items),
+            k=k,
+            metrics=metrics,
+            n_scored=len(accs),
+            n_errors=0,
         )
 
 
@@ -293,22 +388,19 @@ def main() -> None:
     if unknown:
         raise SystemExit(f"unknown benchmarks {unknown}; see --list")
 
-    t2i_specs = [SPECS[n] for n in names if SPECS[n].modality == "t2i"]
-    resolved = None
-    if t2i_specs and args.ckpt and not args.dry_run and args.stage in ("all", "generate"):
-        resolved = checkpoints.resolve(args.ckpt, args.lora, Path(args.out))
-    # Tag derivation must stay side-effect-free (no adapter export) for dry runs and score-only stages.
+    modalities = {SPECS[n].modality for n in names}
+    model_source = {}
+    if args.endpoint and not args.dry_run and ("text" in modalities or not (args.tag or args.ckpt)):
+        model_source = server_model_source(args.endpoint)
+    elif args.stage == "score" and modalities == {"text"} and not args.endpoint:
+        if args.ckpt:
+            model_source["model"] = args.ckpt
     if args.tag:
         tag = args.tag
     elif args.ckpt:
         tag = checkpoints.make_tag(args.ckpt, args.lora)
-    elif args.endpoint and not args.dry_run:
-        try:
-            tag = checkpoints.make_tag(server_model(args.endpoint), None)
-        except Exception as exc:  # noqa: BLE001 — endpoint down: tell the user, don't traceback
-            raise SystemExit(
-                f"cannot reach --endpoint {args.endpoint} ({exc}); pass --tag for score-only runs"
-            ) from exc
+    elif model_source:
+        tag = checkpoints.make_tag(model_source["model"], None)
     elif args.dry_run:
         tag = "dry-run"
     else:
@@ -317,9 +409,9 @@ def main() -> None:
     for name in names:
         spec = SPECS[name]
         if spec.modality == "t2i":
-            _run_t2i_benchmark(spec, tag, args, resolved)
+            _run_t2i_benchmark(spec, tag, args)
         else:
-            _run_text_benchmark(spec, tag, args)
+            _run_text_benchmark(spec, tag, args, model_source)
 
 
 if __name__ == "__main__":
