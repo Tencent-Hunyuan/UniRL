@@ -101,7 +101,7 @@ The current trainer surface is:
 | `SFTTrainer` | dataset records → one standalone training `Part` | Reuses the RL TrainStack without rollout, reward, or advantages; owns exact epoch/cursor resume and full-set evaluation. |
 | `AsyncARTrainer` | FIFO AR generation batch → one `TrainStack` | Separate train/rollout slabs with resident generation and optimizer-update versioning. The trainer refills immediately after collection so the manager's existing dispatch thread overlaps the next generation with scoring and training, then quiesces before weight sync, eval, or checkpoint. |
 | `AsyncDiffusionTrainer` | FIFO diffusion generation batch → one `TrainStack` | The same update-versioned manager loop for DiT. Requires `max_inflight=1` and resolves and scores each intact batch before launching its replacement, so cross-slab transfer never queues behind fresh generation. |
-| `PETrainer` | `ar` + `diffusion` Parts → two `TrainStack`s | Composed prompt-rewrite/image rollout; image rewards propagate to AR rewrites. `freeze_llm=true` trains and checkpoints diffusion only; `freeze_diffusion=true` trains and checkpoints the rewriter only (trainside engine only). On the trainside engine the request may carry one source image per prompt, passed to the rewriter and the editor. |
+| `PETrainer` | `ar` + `diffusion` Parts → two `TrainStack`s | Composed prompt-rewrite/image rollout; image rewards propagate to AR rewrites. `freeze_llm=true` trains and checkpoints diffusion only; `freeze_diffusion=true` trains and checkpoints the rewriter only. The request may carry one source image per prompt, passed to the rewriter and the editor. |
 | `UnifiedModelTrainer` | whole `Sample` → one `UnifiedModelTrainStack` | AR and image losses accumulate into shared-backbone optimizer steps while prompt-tree lineage remains intact during DP scatter. |
 | `AgenticTrainer` | variable-depth `List[Sample]` → concatenated turn `Part` | Colocated barrier multi-turn tool use. It syncs every step, waits for complete groups, scores terminal answers through `RewardService`, and excludes failed trajectories. Overflow trajectories are scored like completed ones; `mask_overflow_loss=true` keeps them in the group baseline but drops their gradient. |
 
@@ -117,6 +117,24 @@ scoring order, and training policy directly. The manager owns published rollout
 state and applies its configured filter against the trainer-supplied current
 version. The barrier-only `AgenticTrainer` does not expose tail, staleness, or
 cross-step buffering policies.
+
+**Agentic group metrics drop failed trajectories.** Failed trajectories have a
+NaN reward and are left out of the logged rollout `Sample`, so
+`rollout/group_count` counts only groups with at least one finite reward.
+`rollout/zero_std_group_ratio` divides by `rollout/group_count`, but a group
+with one finite reward is never zero-std, so such groups dilute the ratio. The
+keys below count every group collected for the step, failed ones included:
+
+| Key | Value |
+|---|---|
+| `rollout/agent/rollout_groups` | Groups collected this step; the denominator for the two keys below. Equals `batch_size`: the barrier manager has no rollout filter and returns exactly `batch_size` groups. |
+| `rollout/agent/no_finite_reward_groups` | Groups whose trajectories all failed. Excluded from `rollout/group_count`. |
+| `rollout/agent/single_finite_reward_groups` | Groups with exactly one finite reward. Counted in `rollout/group_count`, never zero-std, and their advantage is 0. |
+
+`(no_finite_reward_groups + single_finite_reward_groups + zero_std_group_count) / rollout_groups`
+is the fraction of groups with fewer than two finite rewards or a finite-reward
+population std of at most `1e-8`.
+`zero_std_group_count` is absent when every trajectory failed; count it as 0.
 
 **Extending it:** a new domain is a new `<Domain>Trainer(BaseTrainer)` that builds its
 remotes inside a `placement(...)` scope and implements `train_step` + `train`; the
@@ -230,7 +248,7 @@ work remains after quiescing.
 
 ### Async manager metrics
 
-With W&B enabled, async AR/DiT emits `rollout/async/*` on the one-based
+With scalar logging enabled, async AR/DiT emits `rollout/async/*` on the one-based
 `rollout/step` axis. Agentic does not emit these keys. Manager tasks map to prompts;
 groups retain their logical unit. See [manager semantics](../rollout/README.md#manager-telemetry).
 
@@ -386,6 +404,26 @@ The W&B run also continues: driver-written `trainer_state.json` at the
 checkpoint root carries the run id and `train/` step axis. For PE this file is
 in the common parent above the `ar/` and `diffusion/` side checkpoints.
 
+### Offline TensorBoard scalars
+
+Install the `tensorboard` extra alongside your training dependencies. To write
+event files with W&B disabled, add these overrides to a training command:
+
+```bash
+++logging.tensorboard_dir=/path/to/runs/my-run ++logging.report_to_wandb=false
+```
+
+Open the curves with `tensorboard --logdir /path/to/runs`. The driver writes
+the existing numeric metrics, including per-update loss and learning rate.
+Rollout rewards and timings use the rollout step, and evaluation uses the step
+supplied by the trainer (see [Evaluation cadence](#evaluation-cadence)).
+Media stays with W&B. You can enable both destinations for the same run.
+
+To append to a run, use the same absolute directory. For RL runs the next
+optimizer update uses the counter from `trainer_state.json` plus one (the
+counter starts at zero if the file is missing). If the directory already has
+events from beyond the checkpoint, choose a fresh directory for the replay.
+
 ### Export to Hugging Face format
 
 The checkpoint directory is a raw training artifact (PEFT-injected names and
@@ -431,7 +469,7 @@ per-update metrics for logging as well as a rollout-level aggregate.
 `eval_interval=0` disables evaluation. Trainers with evaluation support run a
 baseline before training, then evaluate after every `eval_interval` completed
 rollouts. Image, PE, unified, and ReFL trainers label a resumed baseline with
-the restored step; AR and Async AR currently log that baseline at step 0. When
+the restored step; AR, Async AR and SFT currently log that baseline at step 0. When
 an evaluation and checkpoint fall on the same step, evaluation runs first.
 
 - `ARTrainer` evaluates the requested prompt set in bounded batches and reports
