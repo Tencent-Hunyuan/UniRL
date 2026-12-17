@@ -82,7 +82,7 @@ class UnifiedModelTrainStack(BaseTrainStack):
         order: Optional[torch.Tensor],
         training_progress: float,
     ) -> tuple[TrainStepResult, bool]:
-        """Backward one algorithm's Part over absolute ``micro_slices``; loss scales: see ``readme.md`` Gotchas."""
+        """Backward one algorithm's Part over absolute ``micro_slices``; loss scales: see ``README.md`` Gotchas."""
         if part.advantages is None:
             raise ValueError(
                 f"UnifiedModelTrainStack.train: {type(algorithm).__name__} Part has advantages=None; "

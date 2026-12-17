@@ -155,7 +155,7 @@ re-derived for the shift-5 grid, not a setting tuned for video.
 through the same `Cosmos3OmniTransformer` class. Its decoder layers are still
 `Cosmos3VLTextMoTDecoderLayer` and keep the `add_{q,k,v}_proj` / `to_add_out` names, so the
 backend block class and LoRA targets are those of Nano, and its VAE and scheduler configs
-equal Nano's. `cosmos3_edge_i2v_trainside.yaml` inherits `cosmos3_nano_i2v_trainside` and
+equal Nano's. [`examples/diffusion/cosmos3/cosmos3_edge_i2v_trainside.yaml`](../../../examples/diffusion/cosmos3/cosmos3_edge_i2v_trainside.yaml) inherits `cosmos3_nano_i2v_trainside` and
 overrides the checkpoint, the prompting flags and the sampler.
 
 - **Edge needs diffusers>=0.40.** Its architecture is selected by `hidden_act: relu2`,
@@ -193,7 +193,7 @@ overrides the checkpoint, the prompting flags and the sampler.
 `nvidia/Cosmos3-Super` (64.0B parameters, 64 layers, hidden size 5120, 128 GB in bf16) is
 Nano at a larger size: its transformer config differs from Nano's only in `hidden_size`,
 `intermediate_size`, `num_attention_heads` and `num_hidden_layers`, and its VAE, scheduler,
-tokenizer and `model_index.json` equal Nano's. `cosmos3_super_trainside.yaml` inherits
+tokenizer and `model_index.json` equal Nano's. [`examples/diffusion/cosmos3/cosmos3_super_trainside.yaml`](../../../examples/diffusion/cosmos3/cosmos3_super_trainside.yaml) inherits
 `cosmos3_nano_trainside` and overrides only the checkpoint, run name and tags.
 
 - **`fsdp_mode: no_shard` needs about 166 GiB per GPU.** Each rank holds the full bf16 base
