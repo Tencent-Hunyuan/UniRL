@@ -1263,6 +1263,10 @@ class DiffusionTrainer(BaseTrainer):
                     if isinstance(components, dict):
                         for component_name, component_values in components.items():
                             component = component_values.to(torch.float32)
+                            # NaN marks rows this component did not score (per-domain routing).
+                            component = component[torch.isfinite(component)]
+                            if component.numel() == 0:
+                                continue
                             metric_name = f"{name}_{str(component_name).replace('/', '_')}"
                             sums.setdefault(metric_name, 0.0)
                             counts.setdefault(metric_name, 0)
