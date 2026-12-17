@@ -51,6 +51,13 @@ unirl-reward-service = "reward_service.__main__:main"
 where = ["."]
 include = ["reward_service*"]
 
+# The two vendored MIT scorer subsets ship their upstream LICENSE verbatim;
+# MIT requires the copyright notice to travel with every distributed copy, so
+# the wheel has to carry them too (sdists pick them up through the package dir).
+[tool.setuptools.package-data]
+"reward_service.scorers._videoalign" = ["LICENSE"]
+"reward_service.scorers._editreward" = ["LICENSE"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [

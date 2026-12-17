@@ -16,7 +16,7 @@ from safetensors.torch import save_file
 from unirl.config.require import require
 from unirl.utils.dtypes import parse_torch_dtype
 
-from .vendor import MINIMAX_H3_TEXT_ENCODER_LAYER
+from .config import MINIMAX_H3_TEXT_ENCODER_LAYER
 
 logger = logging.getLogger(__name__)
 
