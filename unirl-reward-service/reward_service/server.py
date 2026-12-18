@@ -24,7 +24,7 @@ from reward_service.logging_utils import get_logger
 from reward_service.mps import mps_daemon
 from reward_service.schemas import PROTOCOL_VERSION, RewardRequest, ScoreRequest, ScoreResponse
 from reward_service.scorers import ScoreItem
-from reward_service.wire import request_to_item
+from reward_service.wire import ImageBudget, add_body_size_limit, request_to_item
 from reward_service.workers.pool import WorkerPool
 
 logger = get_logger(__name__)
@@ -99,6 +99,7 @@ def create_app(cfg: ServiceCfg) -> FastAPI:
                 app.state.pool.shutdown()
 
     app = FastAPI(title="Reward Service", lifespan=lifespan)
+    add_body_size_limit(app)
 
     @app.get("/health")
     async def health() -> dict:
@@ -132,7 +133,8 @@ def create_app(cfg: ServiceCfg) -> FastAPI:
         if not body.requests:
             return ScoreResponse(results=[], errors=[])
 
-        items = await asyncio.to_thread(lambda: [request_to_item(r) for r in body.requests])
+        budget = ImageBudget()
+        items = await asyncio.to_thread(lambda: [request_to_item(r, budget=budget) for r in body.requests])
         buckets = _bucket_by_reward(body.requests, items, pool)
 
         timeout_s = cfg.server.score_timeout_s
