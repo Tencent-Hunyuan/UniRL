@@ -222,13 +222,25 @@ target-version = "py312"
 extend-exclude = [
   "unirl-reward-service",
   "unirl/models/bagel/vendor",
+  "unirl/models/boogu_image/vendor",
   "unirl/models/janus_pro/vendor",
   "unirl/models/sensenova_u1/vendor",
 ]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I"]
-ignore = ["E501"]
+# High-signal correctness/hygiene families alongside E/F/W/I; legacy-debt codes
+# already present in existing files stay ignored below so new code stays clean.
+select = ["E", "F", "W", "I", "B", "C4", "ISC", "PERF", "PGH", "PIE", "PLE", "PLW", "T10"]
+ignore = [
+  "E501",
+  "ISC001",   # conflicts with ruff-format
+  # Pre-existing legacy hits across the repo (remove from ignore as debt shrinks).
+  "B006", "B007", "B008", "B009", "B010", "B023", "B024", "B027", "B904", "B905",
+  "C401", "C408",
+  "PERF102", "PERF401", "PERF403",
+  "PIE790", "PIE810",
+  "PLW0108", "PLW0602", "PLW0603", "PLW1508", "PLW2901",
+]
 
 [tool.ruff.lint.isort]
 known-first-party = ["unirl"]
