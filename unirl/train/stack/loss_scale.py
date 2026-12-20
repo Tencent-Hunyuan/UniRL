@@ -1,4 +1,4 @@
-"""Per-micro ``loss_scale`` resolution shared by every train stack; see ``../readme.md`` Gotchas."""
+"""Per-micro ``loss_scale`` resolution shared by every train stack; see ``../README.md`` Gotchas."""
 
 from __future__ import annotations
 
