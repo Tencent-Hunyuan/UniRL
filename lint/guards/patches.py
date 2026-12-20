@@ -6,7 +6,7 @@ import ast
 import re
 from pathlib import Path
 
-from _guards.index import RepoIndex
+from guards.index import RepoIndex
 
 _BACKTICK_RE = re.compile(r"`([^`]+)`")
 
@@ -125,6 +125,6 @@ def check_patch_delete_when(index: RepoIndex) -> tuple[list[str], str]:
     for rel_dir, name in sorted(PATCH_DELETE_WHEN_DEBT_RATCHET - ratchet_seen):
         errors.append(
             f"{rel_dir} ({name}): DELETE-WHEN row added or patch removed — "
-            "delete this entry from PATCH_DELETE_WHEN_DEBT_RATCHET in lint/_guards/patches.py"
+            "delete this entry from PATCH_DELETE_WHEN_DEBT_RATCHET in lint/guards/patches.py"
         )
     return errors, f"{checked} upstream patch entry points checked for DELETE-WHEN rows."

@@ -13,7 +13,7 @@ from urllib.parse import unquote, urlsplit
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
 
-from _guards.index import RepoIndex
+from guards.index import RepoIndex
 
 _VENDORED_PARTS = frozenset({"vendor", "upstream"})
 _VENDORED_TOP = frozenset({"unirl-reward-service"})

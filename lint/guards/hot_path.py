@@ -6,7 +6,7 @@ import ast
 from collections import Counter
 from collections.abc import Iterator
 
-from _guards.index import RepoIndex
+from guards.index import RepoIndex
 
 HOT_PATH_PURE_COMPUTE_DIRS = ("unirl/algorithms", "unirl/sde")
 HOT_PATH_LOOP_SYNC_METHODS = frozenset({"item", "cpu", "tolist", "numpy", "nonzero"})
@@ -130,6 +130,6 @@ def check_hot_path_hygiene(index: RepoIndex) -> tuple[list[str], str]:
             rel_str, kind = key
             action = "remove" if actual == 0 else f"lower limit from {limit} to {actual} in"
             errors.append(
-                f"{rel_str}: hot-path debt ({kind}) shrank — {action} HOT_PATH_DEBT_RATCHET in lint/_guards/hot_path.py"
+                f"{rel_str}: hot-path debt ({kind}) shrank — {action} HOT_PATH_DEBT_RATCHET in lint/guards/hot_path.py"
             )
     return errors, "ok"

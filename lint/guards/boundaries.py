@@ -6,7 +6,7 @@ import ast
 import re
 from pathlib import Path
 
-from _guards.index import (
+from guards.index import (
     DOCSTRING_DIRS,
     REQ_NAME_RE,
     RepoIndex,
@@ -276,7 +276,7 @@ def check_core_dependencies(index: RepoIndex) -> tuple[list[str], str]:
         for rel_str in sorted(set(frozen) - ratchet_seen[key]):
             errors.append(
                 f"{rel_str}: coupling debt ({key[0]} -> {key[1]}) resolved — "
-                "remove this path from DEPENDENCY_DEBT_RATCHETS in lint/_guards/boundaries.py"
+                "remove this path from DEPENDENCY_DEBT_RATCHETS in lint/guards/boundaries.py"
             )
     return errors, "ok"
 

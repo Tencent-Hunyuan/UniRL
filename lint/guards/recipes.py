@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from _guards.index import (
+from guards.index import (
     RECIPE_PACKAGES,
     RepoIndex,
     is_classvar,
@@ -535,6 +535,6 @@ def check_recipe_targets(index: RepoIndex) -> tuple[list[str], str]:
     for rel_str, block_path, dotted, bad_key in sorted(RECIPE_PARAM_DEBT_RATCHET - ratchet_seen):
         errors.append(
             f"{rel_str}: recipe parameter debt ({block_path}.{bad_key} on {dotted}) resolved — "
-            "remove this entry from RECIPE_PARAM_DEBT_RATCHET in lint/_guards/recipes.py"
+            "remove this entry from RECIPE_PARAM_DEBT_RATCHET in lint/guards/recipes.py"
         )
     return errors, f"{total_targets} recipe _target_ blocks validated (symbols + signatures)."

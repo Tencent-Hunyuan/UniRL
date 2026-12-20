@@ -1,17 +1,17 @@
-"""Private implementation package for ``lint/check_guards.py``."""
+"""Implementation package for ``lint/check_guards.py``."""
 
-from _guards.boundaries import (
+from guards.boundaries import (
     check_core_dependencies,
     check_dep_floors,
     check_docstring_lines,
     check_experimental_boundaries,
 )
-from _guards.hot_path import check_hot_path_hygiene
-from _guards.index import ROOT, RepoIndex
-from _guards.naming import check_canonical_naming
-from _guards.patches import check_patch_delete_when
-from _guards.readmes import check_readmes
-from _guards.recipes import check_recipe_targets
+from guards.hot_path import check_hot_path_hygiene
+from guards.index import ROOT, RepoIndex
+from guards.naming import check_canonical_naming
+from guards.patches import check_patch_delete_when
+from guards.readmes import check_readmes
+from guards.recipes import check_recipe_targets
 
 __all__ = [
     "ROOT",

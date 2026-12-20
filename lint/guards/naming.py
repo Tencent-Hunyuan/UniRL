@@ -7,7 +7,7 @@ from collections.abc import Iterator
 
 import yaml
 
-from _guards.index import RepoIndex, is_classvar, is_dataclass, mapping_entries
+from guards.index import RepoIndex, is_classvar, is_dataclass, mapping_entries
 
 # Pass-through third-party wire bags skipped by canonical-naming YAML scans.
 WIRE_BAG_KEYS = frozenset(
@@ -124,7 +124,7 @@ def check_canonical_naming(index: RepoIndex) -> tuple[list[str], str]:
                 else:
                     errors.append(
                         f"{rel_str}:{lineno}: non-canonical {kind} '{name}' — "
-                        f"use canonical name '{canonical}' (see CANONICAL_VOCABULARY in lint/_guards/naming.py)"
+                        f"use canonical name '{canonical}' (see CANONICAL_VOCABULARY in lint/guards/naming.py)"
                     )
 
     index.read_many(index.recipes)
@@ -142,13 +142,13 @@ def check_canonical_naming(index: RepoIndex) -> tuple[list[str], str]:
                 else:
                     errors.append(
                         f"{rel_str}:{lineno}: non-canonical top-level recipe key '{key}' — "
-                        f"use canonical name '{canonical}' (see CANONICAL_VOCABULARY in lint/_guards/naming.py)"
+                        f"use canonical name '{canonical}' (see CANONICAL_VOCABULARY in lint/guards/naming.py)"
                     )
 
     for syn, (_, frozen) in CANONICAL_VOCABULARY.items():
         for rel_str in sorted(frozen - ratchet_seen[syn]):
             errors.append(
                 f"{rel_str}: legacy synonym '{syn}' removed — "
-                "delete this path from CANONICAL_VOCABULARY in lint/_guards/naming.py"
+                "delete this path from CANONICAL_VOCABULARY in lint/guards/naming.py"
             )
     return errors, f"{len(CANONICAL_VOCABULARY)} banned synonyms checked across Python configs and untargeted recipes."

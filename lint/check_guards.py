@@ -7,7 +7,7 @@ import argparse
 import sys
 from collections.abc import Callable
 
-from _guards import (
+from guards import (
     ROOT,
     RepoIndex,
     check_canonical_naming,
