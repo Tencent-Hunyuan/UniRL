@@ -29,7 +29,7 @@ class TextSegment(Segment):
     token_advantages: Optional[torch.Tensor] = packed_field(default=None)
 
     def pad_empty_rows(self) -> None:
-        """Insert one masked token per empty row for FSDP lockstep; see ``../../train/readme.md``."""
+        """Insert one masked token per empty row for FSDP lockstep; see ``../../train/README.md``."""
         cu = self.cu_seqlens
         if self.tokens is None or cu is None:
             return

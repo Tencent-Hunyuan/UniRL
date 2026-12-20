@@ -1,6 +1,12 @@
 # Agentic environments and tools
 
-This package defines the environment/tool contracts used by agentic rollout. The turn LOOP
+> **Where it fits:** environment/tool boundary inside the agentic *rollout* step —
+> **rollout** → reward → advantage → train → sync. In: a frontier-filled `Sample`.
+> Out: `Environment.step` returns `(observation, done, info)`; `ToolAgentHarness`
+> discards `info`, stops on `done`, and appends a non-`None` observation as a `tool` `Part`.
+> Full map: [`../../README.md`](../../README.md).
+
+This package defines the environment/tool contracts used by agentic rollout. The turn loop
 itself lives in [`unirl/rollout/harness/tool_agent.py`](../harness/tool_agent.py)
 (`ToolAgentHarness` — worker-side task control flow); the distributed runtime hosting it is
 [`AgenticRolloutEngine`](../engine/agentic/engine.py); trajectory storage is described by the
@@ -89,26 +95,29 @@ The included tools are:
 - `SearchTool`: batched Serper or SerpApi search; requires `SERPER_KEY_ID`.
 - `VisitTool`: Jina page reading with optional OpenAI-compatible summarization.
 
-## Errors and limits
+## Gotchas
 
-- A missing or malformed tool call is treated as a final answer. Unknown tools, invalid arguments,
-  and tool exceptions are returned to the model as error text rather than raised.
-- `ToolEnvironment.step` requires a `Texts` frontier. Direct batched use keeps rows aligned with
-  empty observations after one row finishes while a sibling continues; production execution uses
-  one trajectory per task and avoids that mixed-row case.
-- The harness catches an exception from one trajectory, logs it, and returns the partial trace as
-  a `failed` outcome; the trainer excludes failed trajectories from GRPO statistics. A slot RPC
-  failure poisons the manager and fails the training step. Teardown failures are logged and
-  suppressed.
-- A trajectory that runs out of token budget is an `overflow` outcome: the next prompt reaches the
-  SGLang server's input limit under `context_length`, or the final turn is cut at `max_new_tokens`
-  (clamped to the context left). It is scored like a completed trajectory. A prompt that overflows
-  before the first turn has nothing to score and is a `failed` outcome.
-- `max_turns` is the hard engine bound. When an environment also exposes
-  `max_turns`, the production engine requires it to match. `ToolEnvironment`
-  also terminates when no row calls a tool.
-- `ToolAgentHarness.run` calls `Environment.close` from `finally` on success, failure, AND
-  suspension; a teardown error is logged, never raised.
+- **Malformed or unknown tool calls do not crash the rollout.** A missing or malformed tool call
+  is treated as a final answer; unknown tools, invalid arguments, and tool exceptions are returned
+  to the model as error text rather than raised.
+- **`ToolEnvironment.step` requires a `Texts` frontier.** Direct batched use keeps rows aligned
+  with empty observations after one row finishes while a sibling continues; production execution
+  uses one trajectory per task and avoids that mixed-row case.
+- **Trajectory exceptions become `failed` outcomes; slot RPC errors poison the step.** The harness
+  catches per-trajectory exceptions, logs them, and returns the partial trace as `failed` (excluded
+  from GRPO statistics). A slot RPC failure poisons the manager and fails the training step;
+  teardown failures are logged and suppressed.
+- **Context overflow after turn 1 is scored; pre-turn-1 overflow is `failed`.** A trajectory
+  becomes an `overflow` outcome when a subsequent prompt hits the SGLang server's input limit under
+  `context_length`, or when a terminal turn (`done=True`) was cut at `max_new_tokens` (clamped to
+  remaining context) without reaching EOS. It is scored like a completed trajectory. A prompt that
+  overflows before the first turn has nothing to score and becomes `failed`.
+- **`max_turns` must match between engine and environment.** `max_turns` is the hard engine bound;
+  `Environment` declares `max_turns`, and `AgenticRolloutEngine.__init__` reads `env.max_turns`
+  directly and requires it to equal `config.max_turns`. `ToolEnvironment` also terminates when no
+  row calls a tool.
+- **`Environment.close` always runs in `finally`.** `ToolAgentHarness.run` invokes `close` on
+  success, failure, and suspension; teardown errors are logged, never raised.
 
 The runnable agentic configuration is
 [`examples/deep_research/deep_research_search_judge.yaml`](../../../examples/deep_research/deep_research_search_judge.yaml).
