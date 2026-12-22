@@ -8,7 +8,7 @@ from guards.boundaries import (
 )
 from guards.hot_path import check_hot_path_hygiene
 from guards.index import ROOT, RepoIndex
-from guards.naming import check_canonical_naming
+from guards.naming import check_canonical_naming, check_tooling_naming
 from guards.patches import check_patch_delete_when
 from guards.readmes import check_readmes
 from guards.recipes import check_recipe_targets
@@ -25,4 +25,5 @@ __all__ = [
     "check_patch_delete_when",
     "check_readmes",
     "check_recipe_targets",
+    "check_tooling_naming",
 ]

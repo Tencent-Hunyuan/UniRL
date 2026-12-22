@@ -1,13 +1,16 @@
-"""Static guard: enforce one canonical name per config concept across Python configs and untargeted YAML."""
+"""Static guards: canonical config vocabulary and unprefixed repo-local tooling module paths."""
 
 from __future__ import annotations
 
 import ast
+import os
+import subprocess
 from collections.abc import Iterator
+from pathlib import Path
 
 import yaml
 
-from guards.index import RepoIndex, is_classvar, is_dataclass, mapping_entries
+from guards.index import TOOLING_DIRS, RepoIndex, is_classvar, is_dataclass, mapping_entries
 
 # Pass-through third-party wire bags skipped by canonical-naming YAML scans.
 WIRE_BAG_KEYS = frozenset(
@@ -152,3 +155,47 @@ def check_canonical_naming(index: RepoIndex) -> tuple[list[str], str]:
                 "delete this path from CANONICAL_VOCABULARY in lint/guards/naming.py"
             )
     return errors, f"{len(CANONICAL_VOCABULARY)} banned synonyms checked across Python configs and untargeted recipes."
+
+
+def _git_ignored(root: Path, rel_paths: list[str]) -> tuple[set[str], str | None]:
+    if not rel_paths or not (root / ".git").exists():
+        return set(), None
+    proc = subprocess.run(
+        ["git", "check-ignore", "-z", "--stdin"],
+        cwd=root,
+        input=b"\0".join(os.fsencode(p) for p in rel_paths),
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode not in (0, 1):
+        detail = proc.stderr.decode("utf-8", errors="replace").strip()
+        return set(), f"git check-ignore failed (exit {proc.returncode}): {detail}"
+    return {os.fsdecode(p) for p in proc.stdout.split(b"\0") if p}, None
+
+
+def check_tooling_naming(index: RepoIndex) -> tuple[list[str], str]:
+    """Reject leading-underscore packages, directories, and non-dunder modules in repo-local tooling."""
+    tooling_dirs = index.dirs_under(*TOOLING_DIRS)
+    tooling_py = index.py_under(*TOOLING_DIRS)
+    candidates: list[tuple[str, str]] = []
+    for directory in tooling_dirs:
+        if directory.name.startswith("_"):
+            candidates.append((directory.relative_to(index.root).as_posix(), "directory"))
+    for path in tooling_py:
+        stem = path.stem
+        is_dunder = len(stem) > 4 and stem.startswith("__") and stem.endswith("__")
+        if stem.startswith("_") and not is_dunder:
+            candidates.append((path.relative_to(index.root).as_posix(), "module"))
+    ignored, git_err = _git_ignored(index.root, [rel for rel, _ in candidates])
+    if git_err is not None:
+        return [git_err], "failed"
+    errors = [
+        f"{rel}: private-prefixed {kind} in repo-local tooling — "
+        "keep unpackaged tooling unprefixed (R-PRIVATIZE applies only to packaged unirl/)"
+        for rel, kind in candidates
+        if rel not in ignored
+    ]
+    return (
+        errors,
+        f"{len(tooling_dirs)} dirs and {len(tooling_py)} modules checked across {', '.join(TOOLING_DIRS)}.",
+    )

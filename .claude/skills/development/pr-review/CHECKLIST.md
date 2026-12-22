@@ -96,7 +96,8 @@ dependency direction are owned by pre-commit; do not report what a hook enforces
       config from it, instead of repeating the same names across config sections.
 - [ ] `R-PRIVATIZE` When the last external caller of a packaged `unirl/` helper
       moves, make it private and drop it from `__all__`. Repo-local tooling such as
-      `lint/`, `datasets/`, and `benchmarks/` stays unprefixed.
+      `lint/`, `datasets/`, and `benchmarks/` stays unprefixed (module/package paths
+      enforced by `lint/check_guards.py` `tooling-naming`).
 
 ### Abstraction and control flow
 

@@ -19,6 +19,7 @@ from guards import (
     check_patch_delete_when,
     check_readmes,
     check_recipe_targets,
+    check_tooling_naming,
 )
 
 GUARDS: dict[str, Callable[[RepoIndex], tuple[list[str], str]]] = {
@@ -29,6 +30,7 @@ GUARDS: dict[str, Callable[[RepoIndex], tuple[list[str], str]]] = {
     "dep-floors": check_dep_floors,
     "hot-path-hygiene": check_hot_path_hygiene,
     "canonical-naming": check_canonical_naming,
+    "tooling-naming": check_tooling_naming,
     "patch-delete-when": check_patch_delete_when,
     "readmes": check_readmes,
 }

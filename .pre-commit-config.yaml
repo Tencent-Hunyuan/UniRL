@@ -55,6 +55,7 @@ repos:
       #   - dep-floors: requirements.txt floors agree with pyproject.toml
       #   - hot-path-hygiene: no allocator/GC/sync or loop host-sync in algorithms/sde
       #   - canonical-naming: single canonical config name per concept + ratchets
+      #   - tooling-naming: no leading-underscore packages/modules in repo-local tooling
       #   - patch-delete-when: rollout engine patches document non-empty DELETE-WHEN
       #   - readmes: first-party README casing, links, assets, anchors, repo paths
       # Run a subset locally with `python lint/check_guards.py --only <names>`.

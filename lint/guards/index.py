@@ -17,7 +17,8 @@ YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 ROOT = Path(__file__).resolve().parents[2]
 SKIP_PARTS = frozenset({".git", "upstream", "vendor", "__pycache__"})
-DOCSTRING_DIRS = ("benchmarks", "datasets", "examples", "experimental", "lint", "CPPO", "DRPO", "FlowDPPO", "unirl")
+TOOLING_DIRS = ("benchmarks", "datasets", "lint")
+DOCSTRING_DIRS = (*TOOLING_DIRS, "examples", "experimental", "CPPO", "DRPO", "FlowDPPO", "unirl")
 RECIPE_SCAN_DIRS = ("examples", "experimental", "CPPO", "DRPO", "FlowDPPO", "unirl")
 RECIPE_PACKAGES = ("unirl", "experimental")
 REQ_NAME_RE = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -155,6 +156,7 @@ class RepoIndex:
         packages: dict[str, Path] = {}
         modules: dict[str, Path] = {}
         py_set: set[Path] = set()
+        dirs: list[Path] = []
         recipes: list[Path] = []
         exp_reqs: list[Path] = []
         patch_dirs: list[Path] = []
@@ -168,6 +170,7 @@ class RepoIndex:
                 rel_dir = Path(dirpath).relative_to(self.root)
                 parts = rel_dir.parts
                 dirnames[:] = [d for d in dirnames if d not in SKIP_PARTS]
+                dirs.extend(Path(dirpath, d) for d in dirnames)
                 if (
                     len(parts) >= 4
                     and parts[:3] == ("unirl", "rollout", "engine")
@@ -195,6 +198,7 @@ class RepoIndex:
         for path in self.root.glob("*.py"):
             py_set.add(path)
         self.py_files = sorted(py_set)
+        self.dirs: list[Path] = sorted(dirs)
         self.modules = {**packages, **modules}
         self.recipes = sorted(recipes)
         self.exp_requirements = sorted(exp_reqs)
@@ -266,6 +270,9 @@ class RepoIndex:
 
     def py_under(self, *prefixes: str) -> list[Path]:
         return [p for p in self.py_files if p.relative_to(self.root).parts[0] in prefixes]
+
+    def dirs_under(self, *prefixes: str) -> list[Path]:
+        return [d for d in self.dirs if d.relative_to(self.root).parts[0] in prefixes]
 
     def preload_py(self, paths: list[Path]) -> None:
         self.read_many(paths)
