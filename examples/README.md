@@ -32,8 +32,8 @@ override `num_devices` from the node GPU count. Engine extras are in
 [INSTALL.md](../INSTALL.md).
 
 HSDP and the VeOmni train backend are recipe-level selections, not entrypoints:
-see [Choosing HSDP](../unirl/train/readme.md#choosing-hsdp-hybrid-sharding) and
-[Choosing the VeOmni backend](../unirl/train/readme.md#choosing-the-veomni-backend)
+see [Choosing HSDP](../unirl/train/README.md#choosing-hsdp-hybrid-sharding) and
+[Choosing the VeOmni backend](../unirl/train/README.md#choosing-the-veomni-backend)
 (which lists every VeOmni recipe). End-to-end walkthroughs:
 [SFT](../unirl/trainer/README.md#run-supervised-fine-tuning) and
 [async AR / diffusion](../unirl/trainer/README.md#run-async-ar-or-async-diffusion-training).
@@ -150,7 +150,7 @@ Worked examples:
 
 Domain-specific trailing qualifiers extend the chain:
 
-- **`pe/`** appends the reward: `pe_sglang_full_pickscore`, `pe_sglang_full_wise`. An image-editing recipe puts the task `it2i` first: `pe_it2i_trainside_editreward`.
+- **`pe/`** appends the reward: `pe_sglang_full_pickscore`, `pe_sglang_full_wise`. Image-editing recipes put the task `it2i` first: `pe_it2i_trainside_editreward`, `pe_it2i_sglang_lora_editreward`.
 - **`ar/`** (vision-language) appends dataset + task: `qwen_vl_grpo_geo3k_mc_4x8` (`geo3k` · multiple-choice).
 - AR recipes (`ar/`) append the cluster shape `<N>x<G>` (nodes × GPUs): `..._4x8`.
 

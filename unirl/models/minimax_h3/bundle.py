@@ -6,6 +6,11 @@ import logging
 from typing import Any, Optional
 
 import torch
+from diffusers import (
+    AutoencoderKLMiniMaxH3,
+    AutoencoderKLMiniMaxH3Audio,
+    MiniMaxH3Transformer3DModel,
+)
 from torch import nn
 
 from unirl.models.types.bundle import Bundle
@@ -15,11 +20,6 @@ from unirl.utils.dtypes import parse_torch_dtype
 from .config import MiniMaxH3PipelineConfig
 from .offline_text_embed import OfflineTextEmbedStore
 from .text_embed import load_minimax_h3_conditioner
-from .vendor import (
-    AutoencoderKLMiniMaxH3,
-    AutoencoderKLMiniMaxH3Audio,
-    MiniMaxH3Transformer3DModel,
-)
 
 
 class MiniMaxH3Bundle(Bundle):
@@ -103,6 +103,10 @@ class MiniMaxH3Bundle(Bundle):
             transformer = MiniMaxH3Transformer3DModel.from_pretrained(
                 path, subfolder="transformer", torch_dtype=dtype
             ).to(device)
+
+        if config.full_finetune_blocks:
+            transformer.requires_grad_(False)
+            transformer.transformer_blocks.requires_grad_(True)
 
         # Video VAE (frozen, fp32).
         vae = AutoencoderKLMiniMaxH3.from_pretrained(vae_path, subfolder="vae", torch_dtype=vae_dtype)

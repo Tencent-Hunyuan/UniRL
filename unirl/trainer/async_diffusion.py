@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Any, Dict, Optional, Tuple
 
 import torch
+from hydra.utils import get_class
 
 from unirl.train.stack import TrainStepResult
 from unirl.trainer.async_rollout import (
@@ -57,6 +58,12 @@ class AsyncDiffusionTrainer(AsyncRolloutTrainerMixin, DiffusionTrainer):
                 "that is about to be asked to generate. Drop the key or use the synchronous "
                 "trainer."
             )
+        algo_cls = get_class(diffusion_kwargs["algorithm_cfg"]["_target_"])
+        if algo_cls.requires_per_sample_sde_index:
+            raise ValueError(
+                f"AsyncDiffusionTrainer does not stratify per-prompt SDE steps, which {algo_cls.__name__} "
+                "requires; use the synchronous DiffusionTrainer."
+            )
         cfg = diffusion_kwargs["cfg"]
         train_fraction = diffusion_kwargs.get("train_fraction", 0.5)
         configured_concurrency = cfg.get("worker_max_concurrency")
@@ -74,7 +81,7 @@ class AsyncDiffusionTrainer(AsyncRolloutTrainerMixin, DiffusionTrainer):
 
         self._max_inflight = max_inflight
         self._per_worker_inflight = per_worker_inflight
-        self._weight_sync_interval = weight_sync_interval
+        self._weight_sync_interval = self._rollout_sync_interval(weight_sync_interval)
         self._max_staleness = self._weight_sync_interval - 1
         self._num_updates_per_batch = diffusion_kwargs["stack_cfg"].get("num_updates_per_batch", 1)
         if self._weight_sync_interval < 1:
