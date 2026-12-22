@@ -32,8 +32,8 @@ override `num_devices` from the node GPU count. Engine extras are in
 [INSTALL.md](../INSTALL.md).
 
 HSDP and the VeOmni train backend are recipe-level selections, not entrypoints:
-see [Choosing HSDP](../unirl/train/readme.md#choosing-hsdp-hybrid-sharding) and
-[Choosing the VeOmni backend](../unirl/train/readme.md#choosing-the-veomni-backend)
+see [Choosing HSDP](../unirl/train/README.md#choosing-hsdp-hybrid-sharding) and
+[Choosing the VeOmni backend](../unirl/train/README.md#choosing-the-veomni-backend)
 (which lists every VeOmni recipe). End-to-end walkthroughs:
 [SFT](../unirl/trainer/README.md#run-supervised-fine-tuning) and
 [async AR / diffusion](../unirl/trainer/README.md#run-async-ar-or-async-diffusion-training).

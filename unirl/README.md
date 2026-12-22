@@ -47,7 +47,7 @@ As source, the package falls into four groups:
 | `models/` | Per-model bundles, pipelines, stages, conditions; text/vision/vae helpers |
 | `reward/` | `RewardService` holding one backend — local scorers or the remote HTTP client |
 | `sde/` | SDE step kernels, σ schedule/shift, SDE-index schedule, initial-noise generation (the `NoiseRecipe` contract lives in `types/`) |
-| [`types/`](types/README.md) | Shared typed contracts: `Sample` / `Part`, primitives, conditions, segments, rewards, sampling; includes the request/response migration guide |
+| [`types/`](types/README.md) | Shared typed contracts: `Sample` / `Part`, primitives, `MediaRefs`, conditions, segments, rewards, sampling |
 | [`data/`](data/README.md) | Data source and dataset readers |
 | [`utils/`](utils/README.md) | Domain-agnostic leaves with several owners: logging, dtype, media/video, metric aggregation, profiling, memory monitoring |
 
@@ -167,11 +167,11 @@ group-normalized advantage to all of its generated turns before training.
 ## Deeper Module Docs
 
 - `trainer/README.md`: the orchestration hub — how a `<Domain>Trainer` places workers and drives the loop.
-- `types/README.md`: the `Sample` / `Part` contract and migration from the retired request/response API.
+- `types/README.md`: the `Sample` / `Part` endomorphism, primitives, segments, conditions, and sampling contracts.
 - `config/README.md`: flat-recipe config — `require`/precision validators, `_target_` instantiation, cross-component contracts.
 - `rollout/README.md`: rollout modes, engines, and the `Sample` / `Part` generation flow.
 - `rollout/env/README.md`: agentic environments, tools, trajectories, and manager quiescence behavior.
-- `train/readme.md`: train stack, FSDP backend, injection, EMA shadow.
+- `train/README.md`: train stack, FSDP backend, injection, EMA shadow.
 - `algorithms/README.md`: per-track loss algorithms.
 - `reward/README.md`: reward backends and custom scorers.
 - `models/README.md`: model bundle and per-model package contracts.

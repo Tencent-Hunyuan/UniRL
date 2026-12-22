@@ -200,7 +200,14 @@ _RETIRED_RESIDENCY_KEYS = {
 # the params as a bare dict and only blow up deep inside the first eval's request
 # build (``'dict' object has no attribute 'get_sde_indices'``). Rejected by name.
 _UNSUPPORTED_OVERLAY_FIELDS = frozenset(
-    {"scheduler", "sde_strategy", "sigmas", "noise_group_ids", "init_noise_latent_shape"}
+    {
+        "cache_art_old_predictions",
+        "scheduler",
+        "sde_strategy",
+        "sigmas",
+        "noise_group_ids",
+        "init_noise_latent_shape",
+    }
 )
 
 
@@ -242,7 +249,7 @@ def build_eval_sampling(
         raise ValueError("build_eval_sampling: sampling params carry no `diffusion` entry to override.")
     field_names = {f.name for f in dataclasses.fields(base)}
 
-    updates: Dict[str, Any] = {"eta": eta}
+    updates: Dict[str, Any] = {"eta": eta, "cache_art_old_predictions": False}
     if samples_per_prompt is not None:
         updates["samples_per_prompt"] = samples_per_prompt
     updates.update(_resolve_overrides(overrides, field_names))
@@ -346,6 +353,8 @@ class DiffusionTrainer(BaseTrainer):
         elif sync_cfg is None:
             raise ValueError("DiffusionTrainer: dedicated rollout engine requires a `sync:` block.")
         algo_cls = get_class(algorithm_cfg["_target_"])
+        self._first_update_self_anchor = algo_cls.first_update_self_anchor
+        self._rollout_sync_interval(cfg.get("weight_sync_interval", 1))
         self._uses_ema = algo_cls.requires_ema_rollout
         self._flash_per_sample_sde = algo_cls.requires_per_sample_sde_index
         # requires_advantages=False algorithms keep rewards for monitoring only.
@@ -542,6 +551,15 @@ class DiffusionTrainer(BaseTrainer):
                     f"FlashGRPO stratifies prompts across the SDE candidate pool, so batch_size must be a "
                     f"multiple of pool_size * rollout dp_size = {strata}; got {batch_size}."
                 )
+
+    def _rollout_sync_interval(self, interval: int) -> int:
+        if not self._first_update_self_anchor:
+            return interval
+        if str(interval) == "1":
+            return 1
+        raise ValueError(
+            f"DiffusionART requires weight_sync_interval=1 to roll out the current policy, got {interval!r}."
+        )
 
     def _validate_accumulation(self, stack_cfg: DictConfig) -> None:
         """``accumulate_rollouts > 1`` needs single-update, non-EMA, cycle-aligned cadences."""
@@ -1044,6 +1062,7 @@ class DiffusionTrainer(BaseTrainer):
         force_sync_at: Optional[int] = None,
     ) -> Tuple[TrainStepResult, float]:
         """One accumulation window: rollouts → one optimizer step → one log point."""
+        weight_sync_interval = self._rollout_sync_interval(weight_sync_interval)
         t0 = time.perf_counter()
         samples: List[Sample] = []
         window_rewards: List[float] = []
@@ -1270,30 +1289,32 @@ class DiffusionTrainer(BaseTrainer):
         # ${oc.env:...} interpolations arrive as strings.
         num_rollouts = int(num_rollouts)
         save_interval = int(save_interval)
-        interval = max(1, int(weight_sync_interval))
-        start_rollout = self.maybe_load_checkpoint(load_dir, num_rollouts=num_rollouts)
-        resumed = bool(load_dir)
-        # A window is ONE train_track call, so checkpoints can never split it;
-        # cadences are checked at window ends and must land on them to fire.
-        acc = self.accumulate_rollouts
-        if acc > 1:
-            if num_rollouts % acc:
-                raise ValueError(
-                    f"num_rollouts={num_rollouts} is not a multiple of accumulate_rollouts={acc}: "
-                    "the MOPD protocol steps once per FULL task cycle."
-                )
-            if save_interval > 0 and save_interval % acc:
-                raise ValueError(
-                    f"save_interval={save_interval} is not a multiple of accumulate_rollouts={acc}: "
-                    "checkpoints are written between windows, so this cadence would never fire."
-                )
-        if type(self.data_source) is MultimodalRLDataSource:
-            self.data_source.skip_batches(start_rollout)
-        else:
-            for _ in range(start_rollout):
-                self.data_source.get_samples(self.batch_size)
-        self._init_wandb(num_rollouts=num_rollouts)
+        interval = max(1, int(self._rollout_sync_interval(weight_sync_interval)))
+        wandb_started = False
         try:
+            start_rollout = self.maybe_load_checkpoint(load_dir, num_rollouts=num_rollouts)
+            resumed = bool(load_dir)
+            # A window is ONE train_track call, so checkpoints can never split it;
+            # cadences are checked at window ends and must land on them to fire.
+            acc = self.accumulate_rollouts
+            if acc > 1:
+                if num_rollouts % acc:
+                    raise ValueError(
+                        f"num_rollouts={num_rollouts} is not a multiple of accumulate_rollouts={acc}: "
+                        "the MOPD protocol steps once per FULL task cycle."
+                    )
+                if save_interval > 0 and save_interval % acc:
+                    raise ValueError(
+                        f"save_interval={save_interval} is not a multiple of accumulate_rollouts={acc}: "
+                        "checkpoints are written between windows, so this cadence would never fire."
+                    )
+            if type(self.data_source) is MultimodalRLDataSource:
+                self.data_source.skip_batches(start_rollout)
+            else:
+                for _ in range(start_rollout):
+                    self.data_source.get_samples(self.batch_size)
+            wandb_started = True
+            self._init_wandb(num_rollouts=num_rollouts)
             if self.eval_interval > 0:
                 self.evaluate(start_rollout)
             for window_start in range(start_rollout, num_rollouts, acc):
@@ -1312,4 +1333,11 @@ class DiffusionTrainer(BaseTrainer):
                     final_id, num_rollouts, save_interval=save_interval, save_dir=save_dir, save_mode=save_mode
                 )
         finally:
-            self._finish_wandb()
+            cleanup_steps: List[Tuple[str, Callable[[], None]]] = []
+            algorithm_shutdown = getattr(self.algorithm, "shutdown", None)
+            if callable(algorithm_shutdown):
+                cleanup_steps.append(("algorithm", algorithm_shutdown))
+            if wandb_started:
+                cleanup_steps.append(("wandb", self._finish_wandb))
+            if cleanup_steps:
+                _run_cleanup_steps(cleanup_steps)
