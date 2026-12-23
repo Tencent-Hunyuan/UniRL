@@ -72,6 +72,7 @@ class RewardClient:
         image_format: str = "JPEG",
         image_quality: int = 95,
         trust_env: bool = False,
+        api_token: str | None = None,
     ) -> None:
         """Create a reward service HTTP client.
 
@@ -91,13 +92,20 @@ class RewardClient:
                 (squid etc.) will return 503 for ``localhost:*`` targets.
                 Set to ``True`` if you really do need to go through a
                 proxy.
+            api_token: Optional Bearer token for authenticating with the
+                reward service (falls back to ``UNIRL_REWARD_API_TOKEN``).
         """
+        import os
+
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.image_format = image_format
         self.image_quality = image_quality
         self.session = requests.Session()
         self.session.trust_env = trust_env
+        token = api_token if api_token is not None else os.environ.get("UNIRL_REWARD_API_TOKEN")
+        if token and token.strip():
+            self.session.headers["Authorization"] = f"Bearer {token.strip()}"
 
     def score(self, requests_: list[RewardRequest]) -> list[dict[str, dict[str, float]]]:
         payload = {"requests": [self._encode_request(r) for r in requests_]}

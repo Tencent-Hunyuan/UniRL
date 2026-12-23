@@ -72,12 +72,14 @@ class RewardModelCfg:
 
 @dataclass(frozen=True)
 class ServerCfg:
-    host: str = "0.0.0.0"
+    host: str = "127.0.0.1"
     port: int = 8080
     # Per-reward timeout (seconds) applied inside /score. A reward that
     # exceeds this is reported as an error for that request but does not
     # block other rewards in the same batch.
     score_timeout_s: float = _DEFAULT_SCORE_TIMEOUT_S
+    api_token: str | None = None
+    allowed_video_dirs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -168,10 +170,19 @@ def load_config(path: str | Path) -> ServiceCfg:
     score_timeout_s = float(server_raw.get("score_timeout_s", _DEFAULT_SCORE_TIMEOUT_S))
     if score_timeout_s <= 0:
         raise ValueError(f"server.score_timeout_s must be > 0, got {score_timeout_s}")
+    api_token_raw = server_raw.get("api_token")
+    if api_token_raw is not None and (not isinstance(api_token_raw, str) or not api_token_raw.strip()):
+        raise ValueError("server.api_token must be a non-empty string when provided")
+    allowed_video_dirs_raw = server_raw.get("allowed_video_dirs") or ()
+    if isinstance(allowed_video_dirs_raw, (str, bytes)) or not isinstance(allowed_video_dirs_raw, (list, tuple)):
+        raise ValueError("server.allowed_video_dirs must be a list of directory paths")
+    allowed_video_dirs = tuple(str(d).strip() for d in allowed_video_dirs_raw if str(d).strip())
     server = ServerCfg(
-        host=server_raw.get("host", "0.0.0.0"),
+        host=server_raw.get("host", "127.0.0.1"),
         port=int(server_raw.get("port", 8080)),
         score_timeout_s=score_timeout_s,
+        api_token=api_token_raw.strip() if api_token_raw is not None else None,
+        allowed_video_dirs=allowed_video_dirs,
     )
 
     cluster = _parse_cluster_cfg(raw.get("cluster"))
