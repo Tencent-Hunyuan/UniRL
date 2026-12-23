@@ -27,6 +27,8 @@ from unirl.train.backend.veomni.ep.checkpoint import (
     gather_ep_optimizer_state_dict,
     load_ep_model_state_dict,
     load_ep_optimizer_state_dict,
+    prepare_ep_dcp_state_dict,
+    restore_ep_dcp_state_dict,
 )
 from unirl.train.backend.veomni.ep.experts import resolve_expert_weight_export_transform
 from unirl.train.backend.veomni.ep.placement import has_ep_params
@@ -220,19 +222,24 @@ class VeOmniBackend(BaseFSDP2Backend):
     def _offload_model(self) -> None:
         veomni_offload(self.model)
 
-    def _reject_meta(self, *, operation, checkpoint_format, mode) -> None:
-        super()._reject_meta(
-            operation=operation,
-            checkpoint_format=checkpoint_format,
-            mode=mode,
-        )
-        if self._ep_size > 1 and checkpoint_format == "dcp" and mode == "full":
-            raise RuntimeError(
-                f"VeOmniBackend.{operation}: full DCP checkpoints are unsupported "
-                "with ep_size>1 because the outer expert split is not encoded in "
-                "the DTensor placements. Use checkpoint_format='torch' (EP-aware) "
-                "or adapter mode for frozen-expert LoRA."
-            )
+    def _prepare_dcp_state(
+        self,
+        model_sd: StateDict,
+        optim_sd: StateDict,
+    ) -> Tuple[StateDict, StateDict, object]:
+        if has_ep_params(self.model):
+            return prepare_ep_dcp_state_dict(self.model, model_sd, optim_sd)
+        return model_sd, optim_sd, None
+
+    def _restore_dcp_state(
+        self,
+        model_sd: StateDict,
+        optim_sd: StateDict,
+        context: object,
+    ) -> Tuple[StateDict, StateDict]:
+        if isinstance(context, dict):
+            return restore_ep_dcp_state_dict(model_sd, optim_sd, context)
+        return model_sd, optim_sd
 
 
 def _validate_parallel_size(value: object, *, name: str, world_size: int) -> int:
