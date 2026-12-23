@@ -83,16 +83,12 @@ def veomni_parallelize(
             layer.forward = _make_ckpt_forward(layer.forward)
 
     if activation_offload:
+        from unirl.train.backend.async_offload import AsyncActivationOffloadController
 
-        def _make_offload_forward(orig_fwd: object) -> object:
-            def wrapped(*args: object, **kwargs: object) -> object:
-                with torch.autograd.graph.save_on_cpu(pin_memory=True):
-                    return orig_fwd(*args, **kwargs)
-
-            return wrapped
-
+        offload_controller = AsyncActivationOffloadController()
         for layer in block_instances:
-            layer.forward = _make_offload_forward(layer.forward)
+            offload_controller.wrap_module(layer)
+        model._unirl_activation_offload_controller = offload_controller
 
     if use_torch_compile:
         for layer in block_instances:

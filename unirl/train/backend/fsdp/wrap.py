@@ -129,11 +129,13 @@ def fsdp_wrap(
             CheckpointImpl,
             apply_activation_checkpointing,
             checkpoint_wrapper,
-            offload_wrapper,
         )
+
+        from unirl.train.backend.async_offload import AsyncActivationOffloadController
 
         block_ids = {id(layer) for layer in block_instances}
         wrapped_blocks: Dict[int, nn.Module] = {}
+        offload_controller = AsyncActivationOffloadController() if activation_offload else None
 
         def wrap_block(block: nn.Module) -> nn.Module:
             wrapped = (
@@ -145,16 +147,20 @@ def fsdp_wrap(
                 if activation_checkpointing
                 else block
             )
-            if activation_offload:
-                wrapped = offload_wrapper(wrapped)
+            if offload_controller is not None:
+                offload_controller.wrap_module(wrapped)
             wrapped_blocks[id(block)] = wrapped
             return wrapped
 
-        apply_activation_checkpointing(
-            model,
-            checkpoint_wrapper_fn=wrap_block,
-            check_fn=lambda module: id(module) in block_ids,
-        )
+        if activation_checkpointing:
+            apply_activation_checkpointing(
+                model,
+                checkpoint_wrapper_fn=wrap_block,
+                check_fn=lambda module: id(module) in block_ids,
+            )
+        else:
+            for layer in block_instances:
+                wrap_block(layer)
         # Where fully_shard lands relative to the AC wrapper decides whether the
         # recompute re-enters FSDP's gather/cast hooks:
         #
@@ -173,6 +179,8 @@ def fsdp_wrap(
                 f"fsdp_wrap: expected {len(block_instances)} activation wrappers, found {len(wrapped_blocks)}",
             )
             block_instances = tuple(wrapped_blocks[id(layer)] for layer in block_instances)
+        if offload_controller is not None:
+            model._unirl_activation_offload_controller = offload_controller
 
     for layer in block_instances:
         fully_shard(layer, **fsdp_kwargs)

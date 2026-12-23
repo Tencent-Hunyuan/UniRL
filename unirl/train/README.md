@@ -80,27 +80,26 @@ backend:
 
 For recipes that omit the field, pass `+backend.fsdp_cfg.activation_offload=true`.
 
-`fsdp_wrap` uses PyTorch's `offload_wrapper` (`save_on_cpu(pin_memory=True)`),
-preserving tensor dtype. With activation checkpointing, offload wraps the
-checkpoint wrapper and moves its saved inputs; recomputed intermediates stay
-on the GPU. `ac_wrap_order` still chooses whether FSDP wraps the outer activation
-wrapper (`outside`) or the original block (`inside`). Checkpoint and weight-export
-keys retain their canonical names. Blocks must match `block_class_names`;
-an unmatched selection raises.
+Both `fsdp_wrap` and `veomni_parallelize` share `AsyncActivationOffloadController`
+(`backend/async_offload.py`), preserving tensor dtype and canonical module/checkpoint
+names. During forward, saved CUDA activations are copied to a reusable pinned host
+buffer pool on a dedicated D2H CUDA stream while the next block computes; during
+backward, a pre-hook on each block's output prefetches the preceding block's saved
+activations onto a dedicated H2D CUDA stream while the current block runs backward.
+With activation checkpointing, offload wraps outside the checkpoint call so only
+block inputs are offloaded while recomputed intermediates stay on the GPU.
+`ac_wrap_order` applies only to `FSDPBackend` and still chooses whether FSDP wraps
+the outer activation wrapper (`outside`) or the original block (`inside`). Blocks
+must match `block_class_names`; an unmatched selection raises.
 
-`veomni_parallelize` applies the same `save_on_cpu(pin_memory=True)` context to
-each selected block's forward, outside its optional checkpoint call. It keeps
-the existing module hierarchy, EP parameter groups, and weight names intact.
-This path works with the pinned `veomni==0.1.12`; it does not use newer VeOmni
-async-offload APIs. `ac_wrap_order` applies only to `FSDPBackend`.
-
-CPU memory and CPU–GPU transfers replace GPU storage. Without checkpointing,
-PyTorch's `save_on_cpu` also copies parameter views saved by operations inside
-these blocks (for example `weight.t()` in `F.linear`) into pinned host memory
-before FSDP2 reshards them, which can exhaust host RAM on 30B+ models; pair
-`activation_offload: true` with `activation_checkpointing: true` at large scale.
-The native wrapper does not prefetch future layers; pinned memory alone does not
-guarantee transfer/computation overlap or faster training. Compare peak GPU/host
+Parameters, `DTensor`s, expanded broadcast views, and block unsharded parameter
+views (such as `weight.t()` in `F.linear` when `activation_checkpointing: false`)
+are skipped by the activation offload hook so FSDP2's post-forward resharding
+cannot race with in-flight D2H transfers. `fsdp_offload`, `fsdp_onload`, and
+`move_optimizer_state` use persistent pinned host buffers with `non_blocking=True`
+transfers and synchronize touched CUDA devices before returning (non-fused/non-capturable
+AdamW `step` tensors stay on CPU via `.to(dst)`; `BaseFSDP2Backend.onload()` syncs
+after model onload and again after optimizer onload). Compare peak GPU/host
 memory and step time at fixed batch size before changing training geometry.
 
 ## Choosing HSDP (hybrid sharding)
