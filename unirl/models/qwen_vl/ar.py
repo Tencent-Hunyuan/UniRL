@@ -130,6 +130,22 @@ class QwenVLARStage(ARStage[QwenVLARConditions]):
     def trainable_module(self) -> "torch.nn.Module":
         return self.model.transformer
 
+    def _check_replay_inputs(self, conditions: QwenVLARConditions, segment: TextSegment, batch_size: int) -> None:
+        """Raise on prompt/response row skew or unpaired pixel_values / image_grid_thw rows; no device sync."""
+        if int(segment.lengths.shape[0]) != batch_size:
+            raise ValueError(
+                f"QwenVLARStage.replay: {int(segment.lengths.shape[0])} response rows for {batch_size} prompts"
+            )
+        pvs = conditions.pixel_values if conditions.pixel_values is not None else [None] * batch_size
+        grids = conditions.image_grid_thw if conditions.image_grid_thw is not None else [None] * batch_size
+        if len(pvs) != batch_size or len(grids) != batch_size:
+            raise ValueError(
+                f"QwenVLARStage.replay: {len(pvs)} pixel_values / {len(grids)} image_grid_thw rows for {batch_size} prompts"
+            )
+        for b, (pv, grid) in enumerate(zip(pvs, grids)):
+            if (pv is None) != (grid is None):
+                raise ValueError(f"QwenVLARStage.replay: row {b} has only one of pixel_values / image_grid_thw")
+
     def autoregress(
         self,
         conditions: QwenVLARConditions,
@@ -278,6 +294,7 @@ class QwenVLARStage(ARStage[QwenVLARConditions]):
         prompt_ids = conditions.prompt.input_ids.to(device)
         prompt_mask = conditions.prompt.attention_mask.to(device)
         batch_size = int(prompt_ids.shape[0])
+        self._check_replay_inputs(conditions, segment, batch_size)
 
         pv = concat_optional_tensors(conditions.pixel_values)
         igt = concat_optional_tensors(conditions.image_grid_thw)
@@ -377,6 +394,7 @@ class QwenVLARStage(ARStage[QwenVLARConditions]):
         batch_size = int(prompt_ids.shape[0])
         if batch_size <= 1:
             return None
+        self._check_replay_inputs(conditions, segment, batch_size)
         pv = concat_optional_tensors(conditions.pixel_values)
         igt = concat_optional_tensors(conditions.image_grid_thw)
         if pv is not None:

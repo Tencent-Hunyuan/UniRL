@@ -63,7 +63,7 @@ not just three-tensor arithmetic.
   - *On-policy distillation (`requires_advantages = False`):* `diffusionopd.py`
     (`DiffusionOPD`, per-step Gaussian KL against domain-selected frozen teacher LoRA
     adapters), `aropd.py` (`AROPD`, gap-weighted stop-gradient reverse-KL over student
-    sampled tokens against a frozen-LoRA teacher).
+    sampled tokens against a frozen-LoRA teacher; Qwen3 and Qwen2.5-VL recipes).
   - *Supervised fine-tuning (`requires_advantages = False`):* `sft.py` (`SFT`,
     `FlowMatchSFT`), `cosmos3_sft.py` (`Cosmos3JointFlowMatchSFT`, joint video/action
     flow matching).
