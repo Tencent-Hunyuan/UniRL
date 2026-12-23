@@ -114,3 +114,19 @@ repos:
         language: python
         pass_filenames: false
         files: \.py$
+      # Narrow static guard over git-tracked first-party READMEs + INSTALL.md:
+      #   1. Canonical README.md filename casing (no lowercase `readme.md`).
+      #   2. Local Markdown links/images (inline, nested, reference-style),
+      #      HTML `src`/`href` attributes (including multiline tags), file-only
+      #      image assets, and `#anchor` headings in any local `.md` target.
+      #   3. Backticked committed repo-root paths and code-block `examples/*.yaml`.
+      #   4. No TODO/FIXME/XXX markers anywhere in first-party READMEs.
+      # Deliberately out of scope: shell execution simulation, Python symbol/MRO
+      # inference, and unprefixed relative filename heuristics.
+      - id: check-readmes
+        name: README casing, links, assets, anchors, and repo paths hold
+        entry: python lint/check_readmes.py
+        language: python
+        additional_dependencies: ["markdown-it-py>=3.0,<5"]
+        pass_filenames: false
+        always_run: true
