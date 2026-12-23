@@ -23,6 +23,18 @@ from pydantic import BaseModel, Field, model_validator
 
 PROTOCOL_VERSION = "1"
 
+MAX_HISTORY_TURNS = 512
+MAX_TEXT_CHARS = 262_144
+MAX_IMAGE_BYTES = 32 * 1024 * 1024
+MAX_VIDEO_BYTES = 32 * 1024 * 1024
+MAX_REWARDS = 64
+MAX_REQUESTS = 1024
+
+
+def _b64_len(byte_count: int) -> int:
+    """Length of the base64 encoding of ``byte_count`` bytes."""
+    return 4 * ((byte_count + 2) // 3)
+
 
 class HistoryTurn(BaseModel):
     """One ``(text, media)`` pair in a conversation history.
@@ -33,13 +45,15 @@ class HistoryTurn(BaseModel):
     of them.
     """
 
-    text: str
+    text: str = Field(max_length=MAX_TEXT_CHARS)
     image_b64: str | None = Field(
         default=None,
+        max_length=_b64_len(MAX_IMAGE_BYTES),
         description="Base64-encoded image bytes (any PIL-readable format)",
     )
     video_b64: str | None = Field(
         default=None,
+        max_length=_b64_len(MAX_VIDEO_BYTES),
         description="Base64-encoded video file bytes (e.g. mp4); decoded server-side to a tempfile",
     )
     video_path: str | None = Field(
@@ -59,8 +73,8 @@ class HistoryTurn(BaseModel):
 class RewardRequest(BaseModel):
     """A single scoring request routed to one or more reward models."""
 
-    history: list[HistoryTurn]
-    required_rewards: list[str]
+    history: list[HistoryTurn] = Field(max_length=MAX_HISTORY_TURNS)
+    required_rewards: list[str] = Field(max_length=MAX_REWARDS)
     metadata: dict[str, Any] | None = None
     request_id: str | None = None
     sample_id: str | None = None
@@ -98,7 +112,7 @@ class ScoreRequest(BaseModel):
     """Top-level HTTP body: a batch of RewardRequest."""
 
     protocol_version: str = PROTOCOL_VERSION
-    requests: list[RewardRequest]
+    requests: list[RewardRequest] = Field(max_length=MAX_REQUESTS)
 
 
 class ScoreResponse(BaseModel):
