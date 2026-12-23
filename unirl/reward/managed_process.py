@@ -178,6 +178,12 @@ class ManagedScorerProcessBackend(RemoteRewardBackend):
             ]
             if cfg.gpu_residency == "per_call":
                 command.append("--boot-offloaded")
+            import secrets
+
+            token = secrets.token_urlsafe(32)
+            env["UNIRL_REWARD_API_TOKEN"] = token
+            self._session.headers["Authorization"] = f"Bearer {token}"
+
             logger.info(
                 "starting managed reward child scorer=%s port=%d cuda_visible=%s python=%s log=%s",
                 cfg.scorer.name,
@@ -199,6 +205,7 @@ class ManagedScorerProcessBackend(RemoteRewardBackend):
         base_url = f"http://127.0.0.1:{port}"
         session = requests.Session()
         session.trust_env = False
+        session.headers["Authorization"] = f"Bearer {token}"
         expected_state = "offloaded" if cfg.gpu_residency == "per_call" else "resident"
         deadline = time.monotonic() + cfg.process.startup_timeout
         try:
