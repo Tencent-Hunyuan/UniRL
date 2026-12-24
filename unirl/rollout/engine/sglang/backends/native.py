@@ -23,6 +23,7 @@ _GENERATE_PASSTHROUGH = (
     "sampling_params",
     "return_logprob",
     "logprob_start_len",
+    "top_logprobs_num",
     "image_data",
     "lora_path",
 )

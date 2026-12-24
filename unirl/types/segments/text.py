@@ -27,6 +27,8 @@ class TextSegment(Segment):
     values: Optional[torch.Tensor] = packed_field(default=None)
     returns: Optional[torch.Tensor] = packed_field(default=None)
     token_advantages: Optional[torch.Tensor] = packed_field(default=None)
+    center_ids: Optional[torch.Tensor] = packed_field(default=None)  # [total_tokens, K] sampler top-k token ids
+    center_log_probs: Optional[torch.Tensor] = packed_field(default=None)  # [total_tokens, K] sampler top-k log-probs
 
     def pad_empty_rows(self) -> None:
         """Insert one masked token per empty row for FSDP lockstep; see ``../../train/README.md``."""

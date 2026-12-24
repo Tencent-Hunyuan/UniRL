@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Mapping, Optional, Type
 import torch
 
 from unirl.config.require import require
+from unirl.models.types.replay_result import ReplayResult
 from unirl.types.conditions import Condition
 from unirl.types.loss_agg import parse_loss_agg_mode
 from unirl.types.segments.text import TextSegment
@@ -22,6 +23,7 @@ from .base import (
     resolve_clip_range_from_schedule,
     rollout_replay_k3,
     rollout_replay_logp_absdiff,
+    score_centered_scores,
     typed_conditions,
     zero_loss_backward,
 )
@@ -34,6 +36,8 @@ class GRPOConfig(BaseAlgorithmConfig):
     clip_range: float = 1e-4
     clip_schedule: str = "constant"
     old_logp_source: str = "rollout"
+    score_centering: bool = False
+    score_centering_is: str = "ppo"
 
 
 class GRPO(StageAlgorithm):
@@ -62,6 +66,8 @@ class GRPO(StageAlgorithm):
         conditions_cls: Optional[Type[Any]] = None,
         old_logp_source: str = "rollout",
         sampling_temperature: Optional[float] = None,
+        score_centering: bool = False,
+        score_centering_is: str = "ppo",
     ) -> None:
         super().__init__()
         if stage is None and pipeline is None:
@@ -85,6 +91,23 @@ class GRPO(StageAlgorithm):
 
             sampling_temperature = ARSamplingParams.__dataclass_fields__["temperature"].default
         self.sampling_temperature = float(sampling_temperature)
+        self.score_centering = bool(score_centering)
+        self.score_centering_is = str(score_centering_is).strip().lower()
+        require(
+            self.score_centering_is in ("ppo", "none"),
+            f"GRPO: score_centering_is must be 'ppo' or 'none'; got {score_centering_is!r}",
+        )
+        if self.score_centering:
+            require(
+                self.old_logp_source == "rollout",
+                "GRPO: score_centering=True requires old_logp_source='rollout' "
+                "(the sampler distribution q must be the rollout log-probs)",
+            )
+            require(
+                bool(getattr(stage, "supports_center_replay", False)),
+                f"GRPO: score_centering=True requires a stage with supports_center_replay=True; "
+                f"got {type(stage).__name__} (enable a Qwen3 AR stage or set score_centering=False)",
+            )
 
     def prepare_segment(
         self,
@@ -117,9 +140,27 @@ class GRPO(StageAlgorithm):
             return AlgorithmStepResult(loss=0.0, metrics={}, num_steps_or_tokens=0, has_backward=False)
 
         typed_conds = typed_conditions(conditions, self.conditions_cls)
-        new_logp = self.stage.replay(
-            typed_conds, segment=segment, temperature=self.sampling_temperature
-        )  # [total_tokens]
+        center_new_logp = None
+        if self.score_centering:
+            if segment.center_ids is None or segment.center_log_probs is None:
+                raise ValueError(
+                    "GRPO: score_centering=True requires segment.center_ids/center_log_probs "
+                    "(set sampling.logprob_top_k > 0 so the rollout engine captures sampler top-k log-probs)"
+                )
+            result = self.stage.replay(
+                typed_conds, segment=segment, temperature=self.sampling_temperature, center_ids=segment.center_ids
+            )
+            if not isinstance(result, ReplayResult) or result.center_log_probs is None:
+                raise ValueError(
+                    "GRPO: score_centering=True but stage replay returned no center_log_probs "
+                    f"(got {type(result).__name__}); the stage must declare supports_center_replay=True"
+                )
+            center_new_logp = result.center_log_probs
+            new_logp = result.log_probs  # [total_tokens]
+        else:
+            new_logp = self.stage.replay(
+                typed_conds, segment=segment, temperature=self.sampling_temperature
+            )  # [total_tokens]
         # old_logp = the frozen π_old anchor established by prepare_segment:
         # the rollout log-prob by default, or a train-side replay under
         # old_logp_source='replay'. Either way it stays frozen across all
@@ -135,14 +176,29 @@ class GRPO(StageAlgorithm):
             if self.clip_range_high is None
             else resolve_clip_range_from_schedule(self.clip_range_high, self.clip_schedule, training_progress)
         )
-        loss_per_elem, ratio_metrics = grpo_clip_loss(
-            new_logp=new_logp,
-            old_logp=old_logp,
-            advantages=adv_per_token,
-            clip_range=clip_range,
-            clip_range_high=clip_high,
-            mask=segment.loss_mask,
-        )
+        if self.score_centering:
+            center_old_logp = segment.center_log_probs.to(dtype=center_new_logp.dtype, device=center_new_logp.device)
+            scores, ratio_metrics = score_centered_scores(
+                new_logp=new_logp,
+                old_logp=old_logp,
+                advantages=adv_per_token,
+                center_new_logp=center_new_logp,
+                center_old_logp=center_old_logp,
+                is_mode=self.score_centering_is,
+                clip_range=clip_range,
+                clip_range_high=clip_high,
+                mask=segment.loss_mask,
+            )
+            loss_per_elem = -adv_per_token * scores
+        else:
+            loss_per_elem, ratio_metrics = grpo_clip_loss(
+                new_logp=new_logp,
+                old_logp=old_logp,
+                advantages=adv_per_token,
+                clip_range=clip_range,
+                clip_range_high=clip_high,
+                mask=segment.loss_mask,
+            )
 
         if not ratio_metrics:
             return zero_loss_backward(new_logp)

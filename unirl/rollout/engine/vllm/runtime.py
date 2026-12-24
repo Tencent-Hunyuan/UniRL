@@ -14,6 +14,16 @@ class ProtocolError(RuntimeError):
     pass
 
 
+def center_rows_from_choices(choices: Any, top_k: int) -> tuple[List[int], List[float]]:
+    """Top-``top_k`` ``(ids, logprobs)`` from one vLLM per-token logprob dict; ``-inf`` pads short rows."""
+    items = sorted(choices.items(), key=lambda item: float(item[1].logprob), reverse=True)[:top_k]
+    ids = [int(token_id) for token_id, _ in items]
+    lps = [float(entry.logprob) for _, entry in items]
+    ids.extend([0] * (top_k - len(ids)))
+    lps.extend([float("-inf")] * (top_k - len(lps)))
+    return ids, lps
+
+
 def recv_request(connection: Connection, *, last_request_id: int) -> Dict[str, Any]:
     message = connection.recv()
     if not isinstance(message, dict):
@@ -93,6 +103,7 @@ def engine_process_main(
         engine_kwargs["enable_chunked_prefill"] = config["enable_chunked_prefill"]
         engine_kwargs["moe_backend"] = config["moe_backend"]
         engine_kwargs["logprobs_mode"] = config["logprobs_mode"]
+        engine_kwargs["max_logprobs"] = config["max_logprobs"]
         engine_kwargs["worker_extension_cls"] = "unirl.rollout.engine.vllm.worker_extension.UniRLWeightSyncExtension"
         engine_kwargs["weight_transfer_config"] = WeightTransferConfig(backend="ipc")
         if config["quantization"] is not None:
@@ -152,13 +163,17 @@ def engine_process_main(
                         values = dict(payload["sampling_params"])
                         if "max_new_tokens" in values:
                             values["max_tokens"] = values.pop("max_new_tokens")
-                        values["logprobs"] = 0 if payload["return_logprob"] else None
+                        top_k = int(payload.get("logprob_top_k") or 0)
+                        values["logprobs"] = top_k if top_k > 0 else (0 if payload["return_logprob"] else None)
                         params.append(SamplingParams(**values))
                     outputs = llm.generate(prompts, params, use_tqdm=False)
                     result = []
-                    for req_out in outputs:
+                    for payload, req_out in zip(payloads, outputs, strict=True):
+                        top_k = int(payload.get("logprob_top_k") or 0)
                         for completion in sorted(req_out.outputs, key=lambda item: item.index):
                             token_ids = [int(token) for token in completion.token_ids]
+                            center_ids: List[List[int]] = []
+                            center_log_probs: List[List[float]] = []
                             if completion.logprobs is None:
                                 logprobs: List[float] = []
                             else:
@@ -175,16 +190,20 @@ def engine_process_main(
                                             f"vLLM omitted sampled token {token_id} from processed logprobs"
                                         )
                                     logprobs.append(float(selected.logprob))
-                            result.append(
-                                {
-                                    "text": completion.text,
-                                    "token_ids": token_ids,
-                                    "logprobs": logprobs,
-                                    "finish_reason": ""
-                                    if completion.finish_reason is None
-                                    else completion.finish_reason,
-                                }
-                            )
+                                    if top_k > 0:
+                                        ids_row, lps_row = center_rows_from_choices(choices, top_k)
+                                        center_ids.append(ids_row)
+                                        center_log_probs.append(lps_row)
+                            entry: Dict[str, Any] = {
+                                "text": completion.text,
+                                "token_ids": token_ids,
+                                "logprobs": logprobs,
+                                "finish_reason": "" if completion.finish_reason is None else completion.finish_reason,
+                            }
+                            if top_k > 0:
+                                entry["center_ids"] = center_ids
+                                entry["center_log_probs"] = center_log_probs
+                            result.append(entry)
                 elif command == "sleep":
                     llm.sleep(level=message["level"])
                     result = None

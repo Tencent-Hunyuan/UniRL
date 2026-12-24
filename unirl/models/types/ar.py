@@ -35,11 +35,19 @@ def pack_generated_text_segment(
     per_token_logps: List[List[float]],
     *,
     device: torch.device,
+    center_ids: Optional[List[torch.Tensor]] = None,
+    center_log_probs: Optional[List[torch.Tensor]] = None,
 ) -> TextSegment:
     """Pack per-sample token-id and log-prob lists into a varlen ``TextSegment``."""
+    if (center_ids is None) != (center_log_probs is None):
+        raise ValueError("pack_generated_text_segment: center_ids and center_log_probs must be given together")
+    packed: dict[str, Any] = {}
+    if center_ids is not None and center_log_probs is not None:
+        packed = {"center_ids": center_ids, "center_log_probs": center_log_probs}
     return TextSegment.pack(
         tokens=[torch.tensor(toks, dtype=torch.long, device=device) for toks in generated_tokens],
         log_probs=[torch.tensor(lps, dtype=torch.float32, device=device) for lps in per_token_logps],
+        **packed,
     )
 
 
@@ -57,6 +65,9 @@ def concat_optional_tensors(
 class ARStage(Protocol[C]):
     """Rollout-level AR stage ``C → TextSegment``; ``replay`` returns packed varlen ``[total_tokens]``."""
 
+    supports_center_replay: bool = False
+    """True when ``replay(center_ids=...)`` returns train log-probs at those ids (score centering)."""
+
     def autoregress(
         self,
         conditions: C,
@@ -70,6 +81,8 @@ class ARStage(Protocol[C]):
         conditions: C,
         *,
         segment: TextSegment,
+        center_ids: Optional[torch.Tensor] = None,
+        **kwargs: Any,
     ) -> torch.Tensor: ...
 
 

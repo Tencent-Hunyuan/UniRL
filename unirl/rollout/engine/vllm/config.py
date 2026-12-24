@@ -28,6 +28,7 @@ class VLLMEngineConfig(BaseEngineConfig):
     enable_prefix_caching: bool = False
     enable_chunked_prefill: bool = False
     logprobs_mode: str = "processed_logprobs"
+    max_logprobs: int = 20
     max_prompt_length: int = 4096
     max_new_tokens: int = 512
     temperature: float = 0.7
@@ -83,6 +84,7 @@ class VLLMEngineConfig(BaseEngineConfig):
             self.logprobs_mode == "processed_logprobs",
             f"vLLM rollout requires logprobs_mode='processed_logprobs'; got {self.logprobs_mode!r}",
         )
+        require(self.max_logprobs >= 1, f"VLLMEngineConfig.max_logprobs must be >= 1; got {self.max_logprobs}")
         reserved = {
             "distributed_executor_backend",
             "enable_sleep_mode",
@@ -98,6 +100,7 @@ class VLLMEngineConfig(BaseEngineConfig):
             "enable_prefix_caching",
             "enable_chunked_prefill",
             "logprobs_mode",
+            "max_logprobs",
         }
         conflicts = sorted(reserved.intersection(self.engine_kwargs))
         require(not conflicts, f"VLLMEngineConfig.engine_kwargs contains reserved keys: {conflicts}")

@@ -224,6 +224,7 @@ class ARSamplingParams(BaseSamplingParams):
     max_new_tokens: int = 512
     top_p: float = 0.9
     top_k: int = 0
+    logprob_top_k: int = 0  # sampler top-k logprobs kept per token for score centering; 0 = off
     stop_token_id: int | None = None
     seed: Optional[int] = None  # engines with per-request seeded sampling derive child seeds from this + sample_id
 
@@ -234,5 +235,7 @@ class ARSamplingParams(BaseSamplingParams):
         self.max_new_tokens = _coerce_type(self.max_new_tokens, int, f"{cls}.max_new_tokens")
         self.top_p = _coerce_type(self.top_p, float, f"{cls}.top_p")
         self.top_k = _coerce_type(self.top_k, int, f"{cls}.top_k")
+        self.logprob_top_k = _coerce_type(self.logprob_top_k, int, f"{cls}.logprob_top_k")
+        require(self.logprob_top_k >= 0, f"{cls}.logprob_top_k must be >= 0; got {self.logprob_top_k}")
         self.stop_token_id = _coerce_type(self.stop_token_id, int, f"{cls}.stop_token_id", True)
         self.seed = _coerce_type(self.seed, int, f"{cls}.seed", True)

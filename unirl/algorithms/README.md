@@ -141,6 +141,20 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   Placement manages the replay transformer, not auxiliary encoders/decoders.
   D3 targets synchronous same-family SD3.5-M teachers; Wan2.1 / other-family
   end-to-end validation remains D4 work.
+- **Score centering (`GRPO`/`GSPO` `score_centering=True`) needs the sampler top-k head end to end** —
+  set `sampling.logprob_top_k > 0` so the engine stores per-token `center_ids`/`center_log_probs`
+  (`[total_tokens, K]`) on the `TextSegment`, and use a stage with `supports_center_replay=True`
+  (today only `Qwen3ARStage`; other AR stages raise at algorithm construction). It also requires
+  `old_logp_source: rollout`: the centering mass is the sampler distribution `q`, so a replay-sourced
+  anchor would mix two different `q` definitions (token weight vs head mass) and silently break the
+  drift cancellation. `score_centering_is: ppo` (GRPO default) reuses `clip_range`/`clip_range_high`
+  as the IS band `[1-clip_range, 1+clip_range_high]` with outside=`drop` and the reference dual-clip
+  `3.0` for negative advantages; `none` is vanilla centering (`w=1`). GSPO always centers with `w=1`
+  per token and applies its PPO band as a detached sequence weight (`seq_mean` log-ratio). The tail
+  term `alpha*E_p[log p]` is omitted from the loss value — it is fully stop-gradient with zero
+  gradient, so only the reported loss differs from the reference `losses.py` form, never the update.
+  On direct vLLM, `logprob_top_k` additionally needs `rollout.config.max_logprobs >= logprob_top_k`
+  (vLLM's engine default is 20); SGLang allows any K up to the vocab size.
 - **AR `sampling_temperature` must equal the rollout `sampling.temperature`** —
   `ARStage.replay` rescales logits by it (`log_softmax(logits / T)`) to match SGLang's
   distribution; when unset it silently falls back to the `ARSamplingParams` default,

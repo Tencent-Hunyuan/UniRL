@@ -91,6 +91,8 @@ class RawResult(Protocol):
     token_ids: List[int]
     logprobs: List[float]
     finish_reason: str
+    center_ids: Optional[List[List[int]]]
+    center_log_probs: Optional[List[List[float]]]
 
 
 @runtime_checkable

@@ -149,6 +149,8 @@ class TextLMAdapter(ModelAdapter):
             "sampling_params": block,
             "return_logprob": sampling.return_logprob,
         }
+        if sampling.logprob_top_k > 0:
+            payload["top_logprobs_num"] = sampling.logprob_top_k
         if sampling.base_seed is not None:
             require(sample_id is not None, "SGLang per-request seed derivation requires a stable sample_id")
             payload["sampling_params"]["sampling_seed"] = derive_sampling_seed(sampling.base_seed, sample_id)
@@ -197,6 +199,22 @@ class TextLMAdapter(ModelAdapter):
 
     def build_segment(self, sample: Sample, prepared: PreparedInputs, raw: List[RawResult]) -> TextSegment:
         """Pack the per-candidate tokens/logprobs, each row pointing at its own slot."""
+        if raw and getattr(raw[0], "center_ids", None) is not None:
+            for r in raw:
+                require(
+                    r.center_ids is not None and r.center_log_probs is not None,
+                    f"{type(self).__name__}.build_segment: center_ids/center_log_probs must be present on every candidate",
+                )
+                require(
+                    len(r.center_ids) == len(r.token_ids) and len(r.center_log_probs) == len(r.token_ids),
+                    f"{type(self).__name__}.build_segment: center rows must align with token_ids",
+                )
+            return TextSegment.pack(
+                tokens=[torch.tensor(r.token_ids, dtype=torch.long) for r in raw],
+                log_probs=[torch.tensor(r.logprobs, dtype=torch.float32) for r in raw],
+                center_ids=[torch.tensor(r.center_ids, dtype=torch.long) for r in raw],
+                center_log_probs=[torch.tensor(r.center_log_probs, dtype=torch.float32) for r in raw],
+            )
         return TextSegment.pack(
             tokens=[torch.tensor(r.token_ids, dtype=torch.long) for r in raw],
             log_probs=[torch.tensor(r.logprobs, dtype=torch.float32) for r in raw],

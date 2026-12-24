@@ -218,6 +218,95 @@ def grpo_clip_loss(
     return loss_per_elem, metrics
 
 
+_SC_EPS = 1e-6  # tail-mass floor for the score-centering rho ratio
+_SC_DUAL_CLIP = 3.0  # PPO dual-clip bound for negative advantages (reference grid)
+
+
+def _sc_log_mass(
+    log_p: torch.Tensor,
+    log_q: torch.Tensor,
+    positive: torch.Tensor,
+    low: float,
+    high: float,
+) -> torch.Tensor:
+    """``log(q*w(p/q))`` for the PPO-band IS weight; ``-inf`` outside the band (drop)."""
+    lo = log_q + math.log(low) if low > 0 else torch.full_like(log_q, -math.inf)
+    hi = log_q + math.log(high) if math.isfinite(high) else torch.full_like(log_q, math.inf)
+    in_band = torch.where(
+        positive,
+        log_p <= hi,
+        (log_p >= lo) & (log_p <= log_q + math.log(_SC_DUAL_CLIP)),
+    )
+    return torch.where(in_band, log_p, torch.full_like(log_p, -math.inf))
+
+
+def ppo_band_weight(
+    log_ratio: torch.Tensor,
+    advantages: torch.Tensor,
+    *,
+    clip_range: float,
+    clip_range_high: Optional[float] = None,
+) -> torch.Tensor:
+    """Detached PPO-band IS weight ``w(r)``; ``r`` inside the band, ``0`` outside it."""
+    high = clip_range if clip_range_high is None else clip_range_high
+    clipped = log_ratio.detach().float().clamp(min=-20.0, max=20.0)
+    positive = advantages.detach() >= 0
+    return torch.exp(_sc_log_mass(clipped, torch.zeros_like(clipped), positive, 1.0 - clip_range, 1.0 + high)).detach()
+
+
+def score_centered_scores(
+    *,
+    new_logp: torch.Tensor,
+    old_logp: torch.Tensor,
+    advantages: torch.Tensor,
+    center_new_logp: torch.Tensor,
+    center_old_logp: torch.Tensor,
+    is_mode: str = "ppo",
+    clip_range: float = 0.2,
+    clip_range_high: Optional[float] = None,
+    mask: Optional[torch.Tensor] = None,
+) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+    """Centered score ``w*logp(y) - Σ sg(residual)*logp_head`` per token ``[total_tokens]``; see `README.md` Gotchas."""
+    if is_mode not in ("ppo", "none"):
+        raise ValueError(f"score_centered_scores: is_mode must be 'ppo' or 'none'; got {is_mode!r}")
+    if center_new_logp.ndim != 2 or center_new_logp.shape != center_old_logp.shape:
+        raise ValueError(
+            f"score_centered_scores: center log-probs must share shape [total_tokens, K]; "
+            f"got {tuple(center_new_logp.shape)} vs {tuple(center_old_logp.shape)}"
+        )
+    if int(center_new_logp.shape[0]) != int(new_logp.shape[0]):
+        raise ValueError(
+            f"score_centered_scores: center rows {int(center_new_logp.shape[0])} "
+            f"!= new_logp rows {int(new_logp.shape[0])}"
+        )
+    head_new = center_new_logp.float()
+    head_old = center_old_logp.float().detach()
+    pos = advantages.detach() >= 0
+    if is_mode == "none":
+        w_token = torch.ones_like(new_logp.float())
+        mass = torch.exp(head_old)
+    else:
+        high = clip_range if clip_range_high is None else clip_range_high
+        low = 1.0 - clip_range
+        w_token = ppo_band_weight(new_logp - old_logp, advantages, clip_range=clip_range, clip_range_high=high)
+        mass = torch.exp(_sc_log_mass(head_new.detach(), head_old, pos.unsqueeze(-1), low, 1.0 + high))
+    valid = torch.isfinite(head_old)
+    p_head = torch.exp(head_new.detach()) * valid
+    q_head = torch.exp(head_old) * valid
+    rho = (1.0 - q_head.sum(-1)).clamp_min(_SC_EPS) / (1.0 - p_head.sum(-1)).clamp_min(_SC_EPS)
+    if is_mode == "none":
+        alpha = rho
+    else:
+        alpha = torch.exp(_sc_log_mass(torch.zeros_like(rho), torch.log(rho), pos, low, 1.0 + high))
+    residual = (mass - alpha.unsqueeze(-1) * p_head).detach()
+    scores = w_token.detach() * new_logp.float() - (residual * head_new).sum(-1)
+    (w_active,) = select_active_tokens(mask, w_token)
+    if w_active.numel() == 0:
+        return scores, {}
+    metrics = {"score_centering_frac_masked": (w_active == 0).float().mean().detach()}
+    return scores, metrics
+
+
 def gaussian_kl_div(p: torch.Tensor, q: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
     """Per-element Gaussian KL ``(p-q)^2 / (2 sigma^2)``; ``sigma`` ``[S']`` broadcasts over ``[B, S', *latent]``."""
     sigma = sigma.reshape(1, -1, *([1] * (p.ndim - 2)))
@@ -449,6 +538,7 @@ __all__ = [
     "gather_sde_field",
     "gaussian_kl_div",
     "grpo_clip_loss",
+    "ppo_band_weight",
     "prepare_ar_logp_anchor",
     "reference_kl_loss",
     "require_replay_anchor_for_batched_replay",
@@ -457,6 +547,7 @@ __all__ = [
     "resolve_reference_model",
     "rollout_replay_k3",
     "rollout_replay_logp_absdiff",
+    "score_centered_scores",
     "select_active_tokens",
     "slice_step_chunks",
     "transition_sigma",
