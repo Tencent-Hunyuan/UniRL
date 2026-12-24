@@ -56,17 +56,6 @@ def first_fit_decreasing(samples: List[Sample], *, cost: Cost, budget: int) -> L
     return micros
 
 
-def balance_into_k(samples: List[Sample], *, cost: Cost, k: int) -> List[List[Sample]]:
-    """Re-pack into EXACTLY ``k`` micros (NCCL parity); each sample joins the micro it grows least."""
-    if k < 1 or k > len(samples):
-        raise ValueError(f"balance_into_k: k={k} out of range for {len(samples)} samples")
-    order = sorted(samples, key=lambda s: (-s.total, s.idx))
-    micros: List[List[Sample]] = [[s] for s in order[:k]]
-    for s in order[k:]:
-        min(micros, key=lambda micro: cost(micro + [s])).append(s)
-    return micros
-
-
 def _prompt_lengths(part: Part, total: int) -> Optional[List[int]]:
     """Per-sample prompt token counts from ``conditions['prompt'].attention_mask`` (None if absent)."""
     prompt = part.conditions.get("prompt")
@@ -130,8 +119,14 @@ def _arrange_packed(
         update_samples = samples[u_start:u_end]
         micros = first_fit_decreasing(update_samples, cost=cost, budget=token_budget)
         k = _sync_micro_count(len(micros))
-        if k != len(micros):
-            micros = balance_into_k(update_samples, cost=cost, k=k)
+        if k > len(update_samples):
+            raise ValueError(f"Cannot split {len(update_samples)} samples into {k} non-empty micro-batches")
+        while len(micros) < k:
+            splittable = (i for i, micro in enumerate(micros) if len(micro) > 1)
+            i = max(splittable, key=lambda i: (cost(micros[i]), len(micros[i])))
+            micro = micros[i]
+            mid = len(micro) // 2
+            micros[i : i + 1] = [micro[:mid], micro[mid:]]
         update_plan: UpdatePlan = []
         for micro in micros:
             perm.extend(s.idx for s in micro)
