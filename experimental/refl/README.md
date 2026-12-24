@@ -43,32 +43,20 @@ RAY_ADDRESS=auto python -m experimental.refl.run --config-name=wan22_i2v_face_re
 
 ## Environment
 
-Targets the **locked core stack only** (`transformers>=5.6,<5.7`,
-`peft>=0.20` — see `pyproject.toml`). There are deliberately no
-version-compat branches: a wrong environment fails loudly; align the
-environment, not the code. Reward and actor share one Python process, so
-recipe `requirements.txt` files may only ADD packages, never re-pin the
-core stack.
+Targets the **locked core stack only** (`transformers>=5.12,<5.13`,
+`peft>=0.20` — see [`pyproject.toml`](../../pyproject.toml)). There are deliberately
+no version-compat branches: a wrong environment fails loudly; align the environment,
+not the code. Reward and actor share one Python process, so recipe `requirements.txt`
+files may only ADD packages, never re-pin the core stack (enforced by
+`lint/check_experimental_boundaries.py`).
 
-## Deliberately not ported from the legacy core path
+## Scope & Gotchas
 
-Cut on the tier's minimalism rule (features return only with a recipe that
-needs them; see the placement comment in `trainer.py`):
-
-- **Periodic eval** (`eval_interval` / `eval_sample` / `eval_cfg_text_scale` /
-  multi-reward `eval_rewards` suites, from #202) — the training reward curve is
-  this package's success signal; bring eval back via `unirl.trainer.eval_suites`
-  when a recipe needs checkpoint selection.
-- **`reward_fraction` cross-slab reward placement** — colocated-only here.
-- `param_checksum` debug probe, `activation_checkpoint_vae` knob (checkpointing
-  is unconditionally on in the grad decode paths).
-
-## Verification
-
-| Config | Hardware | Head | Status |
-| --- | --- | --- | --- |
-| `wan21_t2v_videoalign_refl` (835 rollouts) | 8xH20 | pre-adjustment (`e3c6b940` lineage) | contributor long run — reward curve in PR #210 |
-| `wan21_t2v_videoalign_refl` (2-rollout smoke, full 81f/480x832 geometry) | 8xH20, fleet image | `40b3f4c9` | PASS — grads flow reward → VAE → DiT LoRA |
-| VideoAlign load + differentiable fwd/bwd on transformers 5.6.2 + peft 0.20 | 8xH20 (isolated venv) | `9087a671` | PASS — `grad_abs_mean=3.5e-3` |
-| `wan22_i2v_face_refl` | 8xH20 | current head | pending (needs face assets + I2V dataset) |
-| `sd3_pickscore_refl` (200 rollouts, ported from the legacy core path; hyperparameters preserved) | 8xH20 (torch 2.11 + transformers 5.6.2 + peft 0.20, fp32 LoRA master) | `9edcab00` | PASS — reward first-10 0.743 → last-10 0.903, matching the legacy-path curve (#120: 0.757 → 0.899) |
+- **Colocated-only, no periodic eval loop.** Reward and actor share one placement
+  (`reward_fraction` cross-slab placement is unsupported), and periodic eval
+  (`eval_interval` / `eval_rewards`) is omitted — wire `unirl.trainer.eval_suites`
+  if a recipe needs checkpoint selection.
+- **Activation checkpointing is unconditional** in the grad decode paths (there is
+  no `activation_checkpoint_vae` knob or `param_checksum` debug probe).
+- **`wan22_i2v_face_refl` needs external assets** (`FACE_MODEL_PATH`, `DATA_PATH`,
+  and `pip install -r experimental/refl/reward/face/requirements.txt`).
