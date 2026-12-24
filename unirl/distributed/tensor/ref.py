@@ -209,7 +209,7 @@ class TensorRef(Batch):
 
             backend = TensorTransportRuntime.current()
         if not self.spans:
-            return torch.empty(0)
+            return torch.empty(self.shape or (0,), dtype=self.dtype)
         if backend is not None:
             return backend.get(self.spans)
         return cat_rows([s.local() for s in self.spans])
@@ -233,7 +233,7 @@ def hydrate(value: Any) -> Any:
     """Driver-side hydrate of a ``TensorRef`` proxy back to a real ``torch.Tensor``."""
     if not isinstance(value, TensorRef):
         return value
-    if not value.spans:
+    if not value.spans and value.shape is None:
         return None
     return value.materialize(backend=None)
 

@@ -99,6 +99,10 @@ class GRPO(StageAlgorithm):
         )
         if self.score_centering:
             require(
+                self.sampling_temperature == 1.0,
+                "GRPO: score centering requires sampling_temperature=1 to match the supported sampler configuration",
+            )
+            require(
                 self.old_logp_source == "rollout",
                 "GRPO: score_centering=True requires old_logp_source='rollout' "
                 "(the sampler distribution q must be the rollout log-probs)",

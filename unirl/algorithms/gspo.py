@@ -7,7 +7,6 @@ from typing import Any, Dict, Mapping, Optional, Tuple, Type
 
 import torch
 
-from unirl.config.require import require
 from unirl.models.types.replay_result import ReplayResult
 from unirl.types.conditions import Condition
 from unirl.types.segments.text import TextSegment
@@ -84,16 +83,7 @@ class GSPO(StageAlgorithm):
             raise ValueError(f"GSPO: old_logp_source must be 'rollout' or 'replay'; got {old_logp_source!r}")
         self.score_centering = bool(score_centering)
         if self.score_centering:
-            require(
-                self.old_logp_source == "rollout",
-                "GSPO: score_centering=True requires old_logp_source='rollout' "
-                "(the sampler distribution q must be the rollout log-probs)",
-            )
-            require(
-                bool(getattr(stage, "supports_center_replay", False)),
-                f"GSPO: score_centering=True requires a stage with supports_center_replay=True; "
-                f"got {type(stage).__name__} (enable a Qwen3 AR stage or set score_centering=False)",
-            )
+            raise NotImplementedError("GSPO score centering has not been independently validated")
 
     def prepare_segment(
         self,

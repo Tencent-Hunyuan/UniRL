@@ -141,7 +141,7 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   Placement manages the replay transformer, not auxiliary encoders/decoders.
   D3 targets synchronous same-family SD3.5-M teachers; Wan2.1 / other-family
   end-to-end validation remains D4 work.
-- **Score centering (`GRPO`/`GSPO` `score_centering=True`) needs the sampler top-k head end to end** —
+- **GRPO score centering needs the sampler top-k head end to end** —
   set `sampling.logprob_top_k > 0` so the engine stores per-token `center_ids`/`center_log_probs`
   (`[total_tokens, K]`) on the `TextSegment`, and use a stage with `supports_center_replay=True`
   (today only `Qwen3ARStage`; other AR stages raise at algorithm construction). It also requires
@@ -149,12 +149,15 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   anchor would mix two different `q` definitions (token weight vs head mass) and silently break the
   drift cancellation. `score_centering_is: ppo` (GRPO default) reuses `clip_range`/`clip_range_high`
   as the IS band `[1-clip_range, 1+clip_range_high]` with outside=`drop` and the reference dual-clip
-  `3.0` for negative advantages; `none` is vanilla centering (`w=1`). GSPO always centers with `w=1`
-  per token and applies its PPO band as a detached sequence weight (`seq_mean` log-ratio). The tail
+  `3.0` for negative advantages; `none` is vanilla centering (`w=1`). GSPO score centering is disabled
+  until its sequence weighting is independently validated. The tail
   term `alpha*E_p[log p]` is omitted from the loss value — it is fully stop-gradient with zero
   gradient, so only the reported loss differs from the reference `losses.py` form, never the update.
   On direct vLLM, `logprob_top_k` additionally needs `rollout.config.max_logprobs >= logprob_top_k`
-  (vLLM's engine default is 20); SGLang allows any K up to the vocab size.
+  (vLLM's engine default is 20). Candidate capture currently requires temperature 1, top-p 1, and
+  no sampling top-k, forbidden-token bias, or vLLM `ignore_eos`. GRPO's `sampling_temperature` must
+  also be 1. SGLang and vLLM sampler probability semantics and real training remain unverified;
+  validate the deployed engine version before relying on these log-probs as the sampling distribution.
 - **AR `sampling_temperature` must equal the rollout `sampling.temperature`** —
   `ARStage.replay` rescales logits by it (`log_softmax(logits / T)`) to match SGLang's
   distribution; when unset it silently falls back to the `ARSamplingParams` default,

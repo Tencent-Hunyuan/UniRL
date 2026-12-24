@@ -279,8 +279,9 @@ def score_centered_scores(
             f"score_centered_scores: center rows {int(center_new_logp.shape[0])} "
             f"!= new_logp rows {int(new_logp.shape[0])}"
         )
-    head_new = center_new_logp.float()
     head_old = center_old_logp.float().detach()
+    valid = torch.isfinite(head_old)
+    head_new = torch.where(valid, center_new_logp.float(), 0.0)
     pos = advantages.detach() >= 0
     if is_mode == "none":
         w_token = torch.ones_like(new_logp.float())
@@ -290,7 +291,6 @@ def score_centered_scores(
         low = 1.0 - clip_range
         w_token = ppo_band_weight(new_logp - old_logp, advantages, clip_range=clip_range, clip_range_high=high)
         mass = torch.exp(_sc_log_mass(head_new.detach(), head_old, pos.unsqueeze(-1), low, 1.0 + high))
-    valid = torch.isfinite(head_old)
     p_head = torch.exp(head_new.detach()) * valid
     q_head = torch.exp(head_old) * valid
     rho = (1.0 - q_head.sum(-1)).clamp_min(_SC_EPS) / (1.0 - p_head.sum(-1)).clamp_min(_SC_EPS)

@@ -229,6 +229,8 @@ class VLLMRolloutEngine(BaseRolloutEngine):
             if sampling_seed is not None:
                 block["seed"] = sampling_seed
             if self.cfg.ignore_eos:
+                if int(payload.get("logprob_top_k") or 0) > 0:
+                    raise ValueError("score centering does not support ignore_eos: replay does not suppress EOS")
                 block["ignore_eos"] = True
         response = self.request(
             "generate",

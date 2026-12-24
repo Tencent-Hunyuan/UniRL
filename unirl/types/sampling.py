@@ -237,5 +237,11 @@ class ARSamplingParams(BaseSamplingParams):
         self.top_k = _coerce_type(self.top_k, int, f"{cls}.top_k")
         self.logprob_top_k = _coerce_type(self.logprob_top_k, int, f"{cls}.logprob_top_k")
         require(self.logprob_top_k >= 0, f"{cls}.logprob_top_k must be >= 0; got {self.logprob_top_k}")
+        if self.logprob_top_k > 0:
+            require(
+                self.temperature == 1.0 and self.top_p == 1.0 and self.top_k <= 0,
+                f"{cls}.logprob_top_k requires temperature=1, top_p=1 and unrestricted top_k; "
+                "other sampling distributions have not been validated for score centering",
+            )
         self.stop_token_id = _coerce_type(self.stop_token_id, int, f"{cls}.stop_token_id", True)
         self.seed = _coerce_type(self.seed, int, f"{cls}.seed", True)

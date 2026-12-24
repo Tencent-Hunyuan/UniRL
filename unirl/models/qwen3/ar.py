@@ -455,11 +455,11 @@ class Qwen3ARStage(ARStage[Qwen3ARConditions]):
             next_sequence_length = 1
         if center_top_k > 0:
             center_ids = [
-                torch.cat(rows, dim=0) if rows else torch.empty((0, center_top_k), dtype=torch.long, device=device)
+                torch.stack(rows, dim=0) if rows else torch.empty((0, center_top_k), dtype=torch.long, device=device)
                 for rows in center_ids_rows
             ]
             center_log_probs = [
-                torch.cat(rows, dim=0) if rows else torch.empty((0, center_top_k), dtype=torch.float32, device=device)
+                torch.stack(rows, dim=0) if rows else torch.empty((0, center_top_k), dtype=torch.float32, device=device)
                 for rows in center_logp_rows
             ]
             return pack_generated_text_segment(
@@ -482,6 +482,13 @@ class Qwen3ARStage(ARStage[Qwen3ARConditions]):
     ) -> Union[torch.Tensor, ReplayResult]:
         """Per-token log-prob replay; falls back to the dense ``[B, P_max + T_max]`` :meth:`padding_replay`."""
         _require_value_head_for_replay(self.model.transformer, return_values)
+        if center_ids is not None and (
+            segment.tokens is None
+            or center_ids.ndim != 2
+            or center_ids.shape[0] != segment.tokens.shape[0]
+            or center_ids.shape[1] == 0
+        ):
+            raise ValueError("Qwen3ARStage.replay: center_ids must have shape [total_tokens, K] with K > 0")
         attn_impl = self.model.transformer.config._attn_implementation
         if _packed_replay_supported(attn_impl):
             packed = self.packed_replay(
