@@ -214,7 +214,7 @@ def _require_value_head_for_replay(model: Any, return_values: bool) -> None:
 def _finalize_replay_output(
     out: Union[torch.Tensor, ReplayResult],
     *,
-    segment: TextSegment,
+    lengths: List[int],
     return_values: bool,
     logprob_dtype: torch.dtype,
 ) -> Union[torch.Tensor, ReplayResult]:
@@ -230,9 +230,7 @@ def _finalize_replay_output(
     if return_values and values is None:
         raise ValueError("Qwen3ARStage.replay: return_values=True but critic returned no values")
     if center is not None and center.ndim == 3:
-        if segment.lengths is None:
-            raise ValueError("Qwen3ARStage.replay: segment requires lengths to flatten center log-probs")
-        flat_center = [center[b, : int(length)] for b, length in enumerate(segment.lengths.tolist()) if int(length) > 0]
+        flat_center = [center[b, :length] for b, length in enumerate(lengths) if length > 0]
         center = torch.cat(flat_center, dim=0) if flat_center else center.new_zeros((0, int(center.shape[-1])))
     if not return_values:
         if center is None:
@@ -240,10 +238,7 @@ def _finalize_replay_output(
         return ReplayResult(log_probs=log_probs, center_log_probs=center)
     if log_probs.ndim == 1:
         return ReplayResult(log_probs=log_probs, values=values.float(), center_log_probs=center)
-    if segment.lengths is None:
-        raise ValueError("Qwen3ARStage.replay: segment requires lengths to flatten critic values")
-
-    flat_values = [values[b, : int(length)] for b, length in enumerate(segment.lengths.tolist()) if int(length) > 0]
+    flat_values = [values[b, :length] for b, length in enumerate(lengths) if length > 0]
     flat_values_t = torch.cat(flat_values, dim=0) if flat_values else values.new_zeros(0)
     return ReplayResult(log_probs=log_probs, values=flat_values_t.float(), center_log_probs=center)
 
@@ -580,7 +575,7 @@ class Qwen3ARStage(ARStage[Qwen3ARConditions]):
         )
         return _finalize_replay_output(
             per_token_flat,
-            segment=segment,
+            lengths=lengths,
             return_values=return_values,
             logprob_dtype=self.logprob_dtype,
         )
@@ -677,7 +672,7 @@ class Qwen3ARStage(ARStage[Qwen3ARConditions]):
 
         finalized = _finalize_replay_output(
             out,
-            segment=segment,
+            lengths=lengths,
             return_values=return_values,
             logprob_dtype=self.logprob_dtype,
         )
