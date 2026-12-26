@@ -94,6 +94,11 @@ class GRPO(StageAlgorithm):
         self.loss_agg_mode = parse_loss_agg_mode(loss_agg_mode, owner="GRPO").value
         self.horizon = int(horizon)
         self.conditions_cls = conditions_cls
+        require(isinstance(score_centering, bool), f"GRPO: score_centering must be a bool; got {score_centering!r}")
+        require(
+            isinstance(score_centering_is, str),
+            f"GRPO: score_centering_is must be a string; got {score_centering_is!r}",
+        )
         if sampling_temperature is None:
             from unirl.types.sampling import ARSamplingParams
 
@@ -103,8 +108,8 @@ class GRPO(StageAlgorithm):
         self.sampling_temperature = float(sampling_temperature)
         require(isinstance(reinforce, bool), f"GRPO: reinforce must be a bool; got {reinforce!r}")
         self.reinforce = reinforce
-        self.score_centering = bool(score_centering)
-        self.score_centering_is = str(score_centering_is).strip().lower()
+        self.score_centering = score_centering
+        self.score_centering_is = score_centering_is.strip().lower()
         require(
             self.score_centering_is in ("ppo", "none"),
             f"GRPO: score_centering_is must be 'ppo' or 'none'; got {score_centering_is!r}",

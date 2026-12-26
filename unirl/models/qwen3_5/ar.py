@@ -256,6 +256,8 @@ class Qwen3_5ARStage(ARStage[Qwen3_5ARConditions]):
         sampling_params: ARSamplingParams,
         **_kwargs: Any,
     ) -> TextSegment:
+        if sampling_params.logprob_top_k > 0:
+            raise ValueError("Qwen3_5ARStage.autoregress: local rollout does not support logprob_top_k")
         if conditions.prompt is None or conditions.prompt.input_ids is None:
             raise ValueError("Qwen3_5ARStage.autoregress: requires conditions.prompt.input_ids")
         if conditions.prompt.attention_mask is None:
