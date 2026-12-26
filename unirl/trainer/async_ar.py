@@ -14,7 +14,7 @@ from unirl.trainer.async_rollout import (
     AsyncRolloutTrainerMixin,
     resolve_separate_worker_concurrency,
 )
-from unirl.trainer.base import BaseTrainer, build_sampling_dict
+from unirl.trainer.base import BaseTrainer, build_sampling_dict, validate_score_centering_temperature
 from unirl.trainer.hydra import parse_hydra_cfg, remote_hydra
 from unirl.types.sample import Sample
 from unirl.types.sampling import BaseSamplingParams, total_samples_per_prompt
@@ -120,6 +120,7 @@ class AsyncARTrainer(AsyncRolloutTrainerMixin, ARTrainer):
         self.eval_temperature = eval_temperature
         self.data_source = instantiate(data_source_cfg)
         self.sampling_params: Dict[str, BaseSamplingParams] = build_sampling_dict(sampling_cfg)
+        validate_score_centering_temperature(algorithm_cfg, self.sampling_params)
         self._rollout_anchor_device = None
 
         self._max_inflight = max(1, max_inflight)

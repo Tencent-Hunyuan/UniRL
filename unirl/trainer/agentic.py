@@ -10,7 +10,7 @@ from typing import Dict, List, Optional, Tuple
 
 import torch
 from hydra.utils import instantiate
-from omegaconf import DictConfig
+from omegaconf import DictConfig, open_dict
 
 from unirl.config.validation import validate_memory_saver_contract
 from unirl.distributed.group.placement import placement, remote
@@ -22,6 +22,7 @@ from unirl.trainer.base import (
     build_sampling_dict,
     prepare_input_sample,
     unwrap_replicated_int,
+    validate_score_centering_temperature,
 )
 from unirl.trainer.hydra import parse_hydra_cfg, remote_hydra
 from unirl.types.advantages import finite_mean_std
@@ -99,6 +100,7 @@ class AgenticTrainer(BaseTrainer):
             self.batch_size = batch_size
             self.data_source = instantiate(data_source_cfg)
             self.sampling_params: Dict[str, BaseSamplingParams] = build_sampling_dict(sampling_cfg)
+            validate_score_centering_temperature(algorithm_cfg, self.sampling_params)
             self._group_size = total_samples_per_prompt(self.sampling_params)
             self._stop = list(stop) if stop else ["</tool_call>"]
             self._per_worker_inflight = per_worker_inflight
@@ -163,6 +165,17 @@ class AgenticTrainer(BaseTrainer):
         episode = rollout_cfg.get("config", {}).get("episode_sampling")
         if episode is None:
             raise ValueError("rollout.config.episode_sampling is required")
+        if algorithm_cfg.get("score_centering", False):
+            for config, key in (
+                (sampling_cfg, "temperature"),
+                (episode, "temperature"),
+                (algorithm_cfg, "sampling_temperature"),
+            ):
+                if config.get(key) is None:
+                    with open_dict(config):
+                        config[key] = 1.0
+                if config[key] != 1.0:
+                    raise ValueError("agentic score centering requires temperature=1.0")
         group_size = sampling_cfg.get("samples_per_prompt", 1)
         episode_group_size = episode.get("samples_per_prompt", 1)
         if group_size != episode_group_size:

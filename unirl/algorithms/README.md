@@ -159,7 +159,7 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   Qwen3.5 placeholders with SGLang's `qwen3_5_text` adapter, which matches the replay mask;
   its score-centering path is text-only, requires `temperature=1`, and assumes SGLang applies logit bias before returning
   log-probs (checked against 0.5.19). GRPO centering requires
-  `sampling_temperature > 0` equal to the rollout temperature (it defaults to 1 when unset). Only
+  `sampling_temperature > 0` equal to the rollout temperature (it defaults to the `ARSamplingParams` default when unset). Only
   direct vLLM supports `top_p < 1`: its `processed_logprobs` returns the
   truncated-then-renormalized sampling distribution, and centering keeps the head-plus-trainer-tail
   approximation (the truncated support is *not* replayed exactly). SGLang plain logprobs and the

@@ -7,7 +7,6 @@ from typing import Any, Dict, Mapping, Optional, Tuple, Type
 
 import torch
 
-from unirl.models.types.replay_result import ReplayResult
 from unirl.types.conditions import Condition
 from unirl.types.segments.text import TextSegment
 
@@ -16,12 +15,10 @@ from .base import (
     BaseAlgorithmConfig,
     StageAlgorithm,
     grpo_clip_loss,
-    ppo_band_weight,
     prepare_ar_logp_anchor,
     resolve_clip_range_from_schedule,
     rollout_replay_k3,
     rollout_replay_logp_absdiff,
-    score_centered_scores,
     typed_conditions,
     zero_loss_backward,
 )
@@ -81,8 +78,7 @@ class GSPO(StageAlgorithm):
         self.old_logp_source = str(old_logp_source).strip().lower()
         if self.old_logp_source not in ("rollout", "replay"):
             raise ValueError(f"GSPO: old_logp_source must be 'rollout' or 'replay'; got {old_logp_source!r}")
-        self.score_centering = bool(score_centering)
-        if self.score_centering:
+        if score_centering:
             raise NotImplementedError("GSPO score centering has not been independently validated")
 
     def prepare_segment(
@@ -116,25 +112,7 @@ class GSPO(StageAlgorithm):
             return AlgorithmStepResult(loss=0.0, metrics={}, num_steps_or_tokens=0, has_backward=False)
 
         typed_conds = typed_conditions(conditions, self.conditions_cls)
-        center_new_logp = None
-        if self.score_centering:
-            if segment.center_ids is None or segment.center_log_probs is None:
-                raise ValueError(
-                    "GSPO: score_centering=True requires segment.center_ids/center_log_probs "
-                    "(set sampling.logprob_top_k > 0 so the rollout engine captures sampler top-k log-probs)"
-                )
-            result = self.stage.replay(
-                typed_conds, segment=segment, temperature=self.sampling_temperature, center_ids=segment.center_ids
-            )
-            if not isinstance(result, ReplayResult) or result.center_log_probs is None:
-                raise ValueError(
-                    "GSPO: score_centering=True but stage replay returned no center_log_probs "
-                    f"(got {type(result).__name__}); the stage must declare supports_center_replay=True"
-                )
-            center_new_logp = result.center_log_probs
-            new_logp = result.log_probs
-        else:
-            new_logp = self.stage.replay(typed_conds, segment=segment, temperature=self.sampling_temperature)
+        new_logp = self.stage.replay(typed_conds, segment=segment, temperature=self.sampling_temperature)
         old_logp = segment.log_probs.to(dtype=new_logp.dtype, device=new_logp.device)
 
         clip_range = resolve_clip_range_from_schedule(self.clip_range, self.clip_schedule, training_progress)
@@ -155,45 +133,14 @@ class GSPO(StageAlgorithm):
             return zero_loss_backward(new_logp)
 
         log_ratio = log_ratio.clamp(max=self._MAX_LOG_RATIO)
-        if self.score_centering:
-            lengths_dev = segment.lengths.to(new_logp.device)
-            adv_per_token = torch.repeat_interleave(
-                advantages.detach().to(dtype=new_logp.dtype, device=new_logp.device), lengths_dev
-            )
-            center_old_logp = segment.center_log_probs.to(dtype=center_new_logp.dtype, device=center_new_logp.device)
-            scores, _sc_metrics = score_centered_scores(
-                new_logp=new_logp,
-                old_logp=old_logp,
-                advantages=adv_per_token,
-                center_new_logp=center_new_logp,
-                center_old_logp=center_old_logp,
-                is_mode="none",
-                mask=segment.loss_mask,
-            )
-            num_seqs = int(lengths_dev.shape[0])
-            seg_ids = torch.repeat_interleave(torch.arange(num_seqs, device=new_logp.device), lengths_dev)
-            if segment.loss_mask is not None:
-                token_mask = segment.loss_mask.to(dtype=scores.dtype, device=scores.device)
-                masked_scores = scores * token_mask
-                denom = scores.new_zeros(num_seqs).index_add(0, seg_ids, token_mask)
-            else:
-                masked_scores = scores
-                denom = lengths_dev.to(scores.dtype)
-            seq_score = scores.new_zeros(num_seqs).index_add(0, seg_ids, masked_scores) / denom.clamp(min=1)
-            w_seq = ppo_band_weight(log_ratio, seq_adv, clip_range=clip_range, clip_range_high=clip_high)
-            loss_per_seq = -seq_adv * w_seq * seq_score
-            ratio_metrics = {
-                "score_centering_frac_masked": ((w_seq == 0) & valid).float().sum() / valid.float().sum().clamp(min=1)
-            }
-        else:
-            loss_per_seq, ratio_metrics = grpo_clip_loss(
-                new_logp=log_ratio,
-                old_logp=torch.zeros_like(log_ratio),
-                advantages=seq_adv,
-                clip_range=clip_range,
-                clip_range_high=clip_high,
-                mask=valid,
-            )
+        loss_per_seq, ratio_metrics = grpo_clip_loss(
+            new_logp=log_ratio,
+            old_logp=torch.zeros_like(log_ratio),
+            advantages=seq_adv,
+            clip_range=clip_range,
+            clip_range_high=clip_high,
+            mask=valid,
+        )
         # Invalid rows score 0 but stay in the mean: micros are weighted by sample share.
         loss = (loss_per_seq * valid.to(loss_per_seq.dtype)).mean()
         (loss * loss_scale).backward()

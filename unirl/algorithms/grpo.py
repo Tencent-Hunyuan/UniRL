@@ -25,7 +25,6 @@ from .base import (
     rollout_replay_k3,
     rollout_replay_logp_absdiff,
     score_centered_scores,
-    select_active_tokens,
     typed_conditions,
     zero_loss_backward,
 )
@@ -102,9 +101,7 @@ class GRPO(StageAlgorithm):
         if sampling_temperature is None:
             from unirl.types.sampling import ARSamplingParams
 
-            sampling_temperature = (
-                1.0 if score_centering else ARSamplingParams.__dataclass_fields__["temperature"].default
-            )
+            sampling_temperature = ARSamplingParams.__dataclass_fields__["temperature"].default
         self.sampling_temperature = float(sampling_temperature)
         require(isinstance(reinforce, bool), f"GRPO: reinforce must be a bool; got {reinforce!r}")
         self.reinforce = reinforce
@@ -193,6 +190,14 @@ class GRPO(StageAlgorithm):
         # old_logp_source='replay'. Either way it stays frozen across all
         # num_updates_per_batch steps (see the supports_multi_update comment).
         old_logp = segment.log_probs.to(dtype=new_logp.dtype, device=new_logp.device)
+        drift_metrics = None
+        if (self.score_centering or self.reinforce) and segment.loss_mask is not None:
+            rollout_logp = (
+                segment.rollout_log_probs if segment.rollout_log_probs is not None else segment.log_probs
+            ).to(dtype=new_logp.dtype, device=new_logp.device)
+            drift_metrics = rollout_replay_logp_absdiff(new_logp, rollout_logp, segment.loss_mask)
+            if not drift_metrics:
+                return zero_loss_backward(new_logp)
         adv_per_token = self._expand_advantages_to_tokens(
             advantages, segment.lengths, dtype=new_logp.dtype, device=new_logp.device
         )
@@ -219,8 +224,7 @@ class GRPO(StageAlgorithm):
             loss_per_elem = -adv_per_token * scores
         elif self.reinforce:
             loss_per_elem = -adv_per_token.detach() * new_logp
-            (active_logp,) = select_active_tokens(segment.loss_mask, new_logp)
-            ratio_metrics = {"reinforce": active_logp.new_ones(())} if active_logp.numel() else {}
+            ratio_metrics = {"reinforce": new_logp.new_ones(())}
         else:
             loss_per_elem, ratio_metrics = grpo_clip_loss(
                 new_logp=new_logp,
@@ -248,7 +252,11 @@ class GRPO(StageAlgorithm):
         metrics: Dict[str, Any] = {
             "policy_loss": float(loss.detach().item()),
             "clip_range": float(clip_range),
-            **rollout_replay_logp_absdiff(new_logp, rollout_logp, segment.loss_mask),
+            **(
+                drift_metrics
+                if drift_metrics is not None
+                else rollout_replay_logp_absdiff(new_logp, rollout_logp, segment.loss_mask)
+            ),
             **rollout_replay_k3(new_logp, rollout_logp, segment.loss_mask),
             **{k: float(v.item()) for k, v in ratio_metrics.items()},
         }

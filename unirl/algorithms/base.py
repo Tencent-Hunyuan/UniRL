@@ -240,7 +240,7 @@ def _sc_log_mass(
     return torch.where(in_band, log_p, torch.full_like(log_p, -math.inf))
 
 
-def ppo_band_weight(
+def _ppo_band_weight(
     log_ratio: torch.Tensor,
     advantages: torch.Tensor,
     *,
@@ -289,7 +289,7 @@ def score_centered_scores(
     else:
         high = clip_range if clip_range_high is None else clip_range_high
         low = 1.0 - clip_range
-        w_token = ppo_band_weight(new_logp - old_logp, advantages, clip_range=clip_range, clip_range_high=high)
+        w_token = _ppo_band_weight(new_logp - old_logp, advantages, clip_range=clip_range, clip_range_high=high)
         mass = torch.exp(_sc_log_mass(head_new.detach(), head_old, pos.unsqueeze(-1), low, 1.0 + high))
     p_head = torch.exp(head_new.detach()) * valid
     q_head = torch.exp(head_old) * valid
@@ -300,10 +300,13 @@ def score_centered_scores(
         alpha = torch.exp(_sc_log_mass(torch.zeros_like(rho), torch.log(rho), pos, low, 1.0 + high))
     residual = (mass - alpha.unsqueeze(-1) * p_head).detach()
     scores = w_token.detach() * new_logp.float() - (residual * head_new).sum(-1)
-    (w_active,) = select_active_tokens(mask, w_token)
-    if w_active.numel() == 0:
-        return scores, {}
-    metrics = {"score_centering_frac_masked": (w_active == 0).float().mean().detach()}
+    if mask is None:
+        metrics = {"score_centering_frac_masked": (w_token == 0).float().mean().detach()}
+    else:
+        active = (mask.to(device=w_token.device) > 0).float()
+        metrics = {
+            "score_centering_frac_masked": (((w_token == 0) * active).sum() / active.sum().clamp_min(1)).detach()
+        }
     return scores, metrics
 
 
@@ -539,7 +542,6 @@ __all__ = [
     "gather_sde_field",
     "gaussian_kl_div",
     "grpo_clip_loss",
-    "ppo_band_weight",
     "prepare_ar_logp_anchor",
     "reference_kl_loss",
     "require_replay_anchor_for_batched_replay",

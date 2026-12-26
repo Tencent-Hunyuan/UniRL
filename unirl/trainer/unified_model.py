@@ -19,7 +19,13 @@ from unirl.distributed.tensor import hydrate
 from unirl.distributed.tensor.ref import map_tree
 from unirl.reward.service import score_and_attach
 from unirl.train.stack import TrainStepResult
-from unirl.trainer.base import BaseTrainer, build_sampling_dict, pad_eval_inputs, prepare_input_sample
+from unirl.trainer.base import (
+    BaseTrainer,
+    build_sampling_dict,
+    pad_eval_inputs,
+    prepare_input_sample,
+    validate_score_centering_temperature,
+)
 from unirl.trainer.eval_suites import build_eval_suites
 from unirl.trainer.hydra import parse_hydra_cfg, remote_hydra
 from unirl.types.primitives import Images, Texts
@@ -147,6 +153,7 @@ class UnifiedModelTrainer(BaseTrainer):
         self.data_source = instantiate(data_source_cfg)
 
         self.sampling_params: Dict[str, BaseSamplingParams] = build_sampling_dict(sampling_cfg)
+        validate_score_centering_temperature(ar_algorithm_cfg, self.sampling_params)
         self._control: Dict[str, Any] = dict(control) if control else {}
 
         self.weight_sync = None
