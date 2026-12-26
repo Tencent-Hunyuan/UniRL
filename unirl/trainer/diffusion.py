@@ -1263,11 +1263,15 @@ class DiffusionTrainer(BaseTrainer):
                     if isinstance(components, dict):
                         for component_name, component_values in components.items():
                             component = component_values.to(torch.float32)
+                            # Non-finite entries mark unscored rows (e.g. PerDomainRewardScorer NaN).
+                            finite = component[torch.isfinite(component)]
+                            if finite.numel() == 0:
+                                continue
                             metric_name = f"{name}_{str(component_name).replace('/', '_')}"
                             sums.setdefault(metric_name, 0.0)
                             counts.setdefault(metric_name, 0)
-                            sums[metric_name] += float(component.sum().item())
-                            counts[metric_name] += int(component.numel())
+                            sums[metric_name] += float(finite.sum().item())
+                            counts[metric_name] += int(finite.numel())
             # Outside _reward_phase: the driver-side media upload must not hold
             # the train-offload window open.
             if media_prefix and start == 0 and first_scored is not None:
