@@ -1,0 +1,14 @@
+source     = huggingface/diffusers  (https://github.com/huggingface/diffusers)
+commit     = f982295e2833b737f19b48de06cf1311aafb7462
+commit_date= 2026-12-04 (main)
+vendored   = 2026-12-06  (into unirl/models/flux3_klein/vendor/)
+
+Files (upstream path -> vendor file):
+  src/diffusers/models/transformers/transformer_flux3.py -> transformer_flux3.py
+
+Mechanical changes only: the 9 relative imports (lines 21-29) are rewritten to
+absolute `diffusers.*` imports. Nothing else differs from upstream.
+
+Why vendored: UniRL pins diffusers 0.40.0; Flux3Transformer2DModel ships in 0.42.0.
+DELETE-WHEN: the diffusers pin reaches >= 0.42.0; then import the class from diffusers.
+Also drop this directory from the `exclude:` list in .pre-commit-config.yaml.

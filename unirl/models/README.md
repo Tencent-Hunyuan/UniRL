@@ -210,6 +210,7 @@ external engines with a UniRL adapter (see
 | [`flux2_klein/`](flux2_klein/) | `black-forest-labs/FLUX.2-klein-base-4B` / `-9B` | Text → Image; Text + Image → Image | `train_diffusion` | trainside, sglang_diffusion | [`flux2_klein_trainside`](../../examples/diffusion/flux2_klein/flux2_klein_trainside.yaml), [`flux2_klein_sglang`](../../examples/diffusion/flux2_klein/flux2_klein_sglang.yaml), [`flux2_klein_4b_editreward`](../../examples/diffusion/flux2_klein/flux2_klein_4b_editreward.yaml) | engine-specific; edit (`*_editreward*`) recipes: scorer-dependent | ✅ |
 | [`z_image/`](z_image/) | `Tongyi-MAI/Z-Image` | Text → Image | `train_diffusion` | trainside, sglang_diffusion | [`z_image_trainside`](../../examples/diffusion/z_image/z_image_trainside.yaml), [`z_image_sglang_full_tensor`](../../examples/diffusion/z_image/z_image_sglang_full_tensor.yaml) | engine-specific | ✅ |
 | [`boogu_image/`](boogu_image/) | `Boogu/Boogu-Image-0.1-Base` | Text → Image | `train_diffusion` | trainside | [`boogu_image_trainside`](../../examples/diffusion/boogu_image/boogu_image_trainside.yaml) | engine-specific (trainside only) | ✅ |
+| [`flux3_klein/`](flux3_klein/) | `black-forest-labs/flux-3-image-klein-base` (gated) | Text → Image | `train_diffusion` | trainside | [`flux3_klein_trainside`](../../examples/diffusion/flux3_klein/flux3_klein_trainside.yaml) | engine-specific (trainside only), LoRA-only | ✅ |
 
 ### Video diffusion
 

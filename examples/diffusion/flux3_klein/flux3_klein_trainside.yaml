@@ -1,0 +1,151 @@
+# @package _global_
+# FLUX.3 Image Klein Base text-to-image FlowGRPO + PickScore with trainside rollout (LoRA on the transformer).
+# RL hyperparameters mirror flux2_klein/flux2_klein_trainside.yaml (same model family); they are smoke-tested
+# on FLUX.3, not tuned. What differs is the model's own: shift 6.93, true CFG 3.5 (two transformer forwards
+# per step), the LoRA rank / alpha / targets, the FSDP precision settings and one prompt per forward batch.
+# Precision, text-window and schedule notes: unirl/models/flux3_klein/README.md.
+#
+# The checkpoint is gated: accept the licence on the Hub and export HF_TOKEN, or point at a local snapshot.
+# Launch:
+#   PRETRAINED_MODEL=/path/to/flux-3-image-klein-base \
+#   python -m unirl.train_diffusion --config-name diffusion/flux3_klein/flux3_klein_trainside
+
+num_devices: 8
+batch_size: 64                # prompts_per_rollout
+num_rollouts: 10000
+# One forward batch must hold one prompt (README Gotchas): eval groups match the rollout groups.
+eval_samples_per_prompt: ${sampling.samples_per_prompt}
+
+logging:
+  report_to_wandb: false
+  project_name: unirl
+  run_name: flux3-klein-grpo
+  entity: null
+  tags: [flux3, klein, t2i, trainside, lora]
+
+bundle:
+  _target_: unirl.models.flux3_klein.bundle.Flux3KleinBundle.from_config
+  config:
+    _target_: unirl.models.flux3_klein.config.Flux3KleinPipelineConfig
+    pretrained_model_ckpt_path: ${oc.env:PRETRAINED_MODEL,black-forest-labs/flux-3-image-klein-base}
+    model_precision: bf16
+
+pipeline:
+  _target_: unirl.models.flux3_klein.pipeline.Flux3KleinPipeline
+  shift: 6.93
+  autocast_precision: bf16
+  trajectory_precision: bf16
+  logprob_precision: fp32
+  batch_replay_steps: true
+  strategy:
+    _target_: unirl.sde.kernels.DanceSDEStrategy
+
+backend:
+  _target_: unirl.train.backend.fsdp.FSDPBackend
+  block_class_names: ["Flux3ModeTransformerBlock", "Flux3SingleTransformerBlock"]
+  trainable_attr: transformer
+  fsdp_cfg:
+    _target_: unirl.train.configs.FSDPConfig
+    param_dtype: bf16
+    # The base loads in bf16; without this the LoRA masters stay bf16 and AdamW steps round away.
+    master_dtype: fp32
+    # Keeps the fp32 RoPE tables entering each block out of the bf16 cast (README Gotchas).
+    cast_forward_inputs: false
+    cpu_offload: false
+    mixed_precision: true
+    fsdp_mode: full
+    reshard_after_forward: true
+    activation_checkpointing: false
+    use_torch_compile: false
+  optimizer_cfg:
+    _target_: unirl.train.backend.base.OptimizerConfig
+    learning_rate: 5.0e-5
+    adam_beta1: 0.9
+    adam_beta2: 0.999
+    adam_epsilon: 1.0e-8
+    weight_decay: 0.0
+  scheduler_cfg:
+    _target_: unirl.train.backend.base.LrSchedulerConfig
+    type: constant
+    warmup_steps: 0
+    total_steps: 10000
+  lora_cfg:
+    _target_: unirl.train.configs.LoraConfig
+    # Rank, alpha and targets follow the diffusers FLUX.3 LoRA training example.
+    rank: 32
+    alpha: 32
+    dropout: 0.0
+    bias: none
+    task_type: FEATURE_EXTRACTION
+    # The official FLUX.3 LoRA targets (attention projections and block MLPs).
+    target_modules:
+      - to_q
+      - to_k
+      - to_v
+      - to_out.0
+      - ff.linear_in
+      - ff.linear_out
+    # Text-to-image never runs the reference-image blocks. Must be a regex string; a list is a suffix match.
+    exclude_modules: ".*image_cond.*"
+
+rollout:
+  _target_: unirl.rollout.engine.trainside.engine.TrainsideRolloutEngine
+  stage_attrs: [diffusion]
+  # One prompt per forward batch on every rank (README Gotchas).
+  forward_batch_size: ${sampling.samples_per_prompt}
+
+reward:
+  _target_: unirl.reward.service.RewardService
+  backend:
+    _target_: unirl.reward.local.pickscore.PickScoreRewardScorer
+    base_device: cuda
+    config:
+      _target_: unirl.reward.local.pickscore.PickScoreSpec
+      batch_size: 8
+      device: auto
+      processor_id: laion/CLIP-ViT-H-14-laion2B-s32B-b79K
+      model_id: yuvalkirstain/PickScore_v1
+
+algorithm:
+  _target_: unirl.algorithms.flowgrpo.FlowGRPO
+  stage_attr: diffusion
+  clip_range: 5.0e-3
+  clip_schedule: constant
+  # The rollout forward holds 16 rows and the training replay one; anchor on replay (required by batch_replay_steps).
+  old_logp_source: replay
+  conditions_cls:
+    _target_: hydra.utils.get_class
+    path: unirl.models.flux2_klein.conditions.Flux2KleinConditions
+  params: ${sampling}
+
+stack:
+  _target_: unirl.train.stack.TrainStack
+  micro_batch_size: 1
+  max_grad_norm: 1.0
+  num_updates_per_batch: 2
+
+data_source:
+  _target_: unirl.data.data_source.MultimodalRLDataSource
+  args:
+    run:
+      data_path: datasets/pickscore/train.txt
+      eval_data_path: datasets/pickscore/test.txt
+      seed: 42
+    algorithm:
+      prompts_per_rollout: ${batch_size}
+
+sampling:
+  _target_: unirl.types.sampling.DiffusionSamplingParams
+  num_inference_steps: 10
+  guidance_scale: 3.5
+  height: 512
+  width: 512
+  eta: 0.7
+  samples_per_prompt: 16
+  seed: 42
+  init_same_noise: true
+  scheduler:
+    _target_: unirl.sde.index_schedule.AllSDEScheduler
+    num_timesteps: ${..num_inference_steps}
+    num_sde_steps: 3
+    timestep_fraction: [0, 0.5]
