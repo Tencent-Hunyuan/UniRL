@@ -104,6 +104,11 @@ def resolve_sampling(config: Any, sample: Sample) -> ResolvedSampling:
         raise ValueError(
             "sampling.logprob_top_k requires return_logprob=true (score centering needs the sampled-token log-prob too)"
         )
+    if logprob_top_k > 0 and ar.top_p != 1.0:
+        raise ValueError(
+            "sampling.logprob_top_k with SGLang requires top_p=1 (plain logprobs are pre-truncation probabilities, "
+            "not the sampling distribution); use top_p=1 or the direct vLLM engine for top_p<1 centering"
+        )
 
     return ResolvedSampling(
         n=n,

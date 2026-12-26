@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Type
 
@@ -96,7 +97,9 @@ class GRPO(StageAlgorithm):
         if sampling_temperature is None:
             from unirl.types.sampling import ARSamplingParams
 
-            sampling_temperature = ARSamplingParams.__dataclass_fields__["temperature"].default
+            sampling_temperature = (
+                1.0 if score_centering else ARSamplingParams.__dataclass_fields__["temperature"].default
+            )
         self.sampling_temperature = float(sampling_temperature)
         require(isinstance(reinforce, bool), f"GRPO: reinforce must be a bool; got {reinforce!r}")
         self.reinforce = reinforce
@@ -112,8 +115,8 @@ class GRPO(StageAlgorithm):
                 "GRPO: reinforce=True with score centering requires score_centering_is='none'",
             )
             require(
-                self.sampling_temperature == 1.0,
-                "GRPO: score centering requires sampling_temperature=1 to match the supported sampler configuration",
+                math.isfinite(self.sampling_temperature) and self.sampling_temperature > 0.0,
+                "GRPO: score centering requires a finite positive sampling_temperature equal to the rollout sampling temperature",
             )
             require(
                 self.old_logp_source == "rollout",

@@ -154,10 +154,16 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   term `alpha*E_p[log p]` is omitted from the loss value — it is fully stop-gradient with zero
   gradient, so only the reported loss differs from the reference `losses.py` form, never the update.
   On direct vLLM, `logprob_top_k` additionally needs `rollout.config.max_logprobs >= logprob_top_k`
-  (vLLM's engine default is 20). Candidate capture currently requires temperature 1, top-p 1, and
-  no sampling top-k, forbidden-token bias, or vLLM `ignore_eos`. GRPO's `sampling_temperature` must
-  also be 1. SGLang and vLLM sampler probability semantics and real training remain unverified;
-  validate the deployed engine version before relying on these log-probs as the sampling distribution.
+  (vLLM's engine default is 20). Candidate capture requires a positive temperature, `0 < top_p <= 1`, and
+  no sampling top-k, forbidden-token bias, or vLLM `ignore_eos`. GRPO centering requires
+  `sampling_temperature > 0` equal to the rollout temperature (it defaults to 1 when unset). Only
+  direct vLLM supports `top_p < 1`: its `processed_logprobs` returns the
+  truncated-then-renormalized sampling distribution, and centering keeps the head-plus-trainer-tail
+  approximation (the truncated support is *not* replayed exactly). SGLang plain logprobs and the
+  local `Qwen3ARStep` sampler report pre-truncation probabilities, so `top_p < 1` with
+  `logprob_top_k > 0` is unsupported there and requires `top_p = 1`. Validate the deployed vLLM
+  version (pinned `0.28.0`) before relying on `processed_logprobs` semantics; real training remains
+  unverified.
 - **GRPO REINFORCE is opt-in** — `reinforce: true` uses `-advantage * log_prob` without PPO clipping or
   importance weights. With `score_centering: true`, set `score_centering_is: none`. The default
   `reinforce: false` preserves the existing PPO and score-centering paths. Reusing rollout data after

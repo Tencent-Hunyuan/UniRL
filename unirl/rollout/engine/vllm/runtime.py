@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import traceback
 from multiprocessing.connection import Connection
@@ -22,6 +23,19 @@ def center_rows_from_choices(choices: Any, top_k: int) -> tuple[List[int], List[
     ids.extend([0] * (top_k - len(ids)))
     lps.extend([float("-inf")] * (top_k - len(lps)))
     return ids, lps
+
+
+def sampled_logprob(choices: Any, token_id: int) -> float:
+    """Processed log-prob of the sampled token; raises if missing or non-finite."""
+    selected = choices.get(token_id)
+    if selected is None:
+        raise RuntimeError(f"vLLM omitted sampled token {token_id} from processed logprobs")
+    logprob = float(selected.logprob)
+    if not math.isfinite(logprob):
+        raise RuntimeError(
+            f"vLLM sampled token {token_id} has non-finite processed logprob {logprob!r} (outside truncated support)"
+        )
+    return logprob
 
 
 def recv_request(connection: Connection, *, last_request_id: int) -> Dict[str, Any]:
@@ -184,12 +198,7 @@ def engine_process_main(
                                     )
                                 logprobs = []
                                 for token_id, choices in zip(token_ids, completion.logprobs, strict=True):
-                                    selected = choices.get(token_id)
-                                    if selected is None:
-                                        raise RuntimeError(
-                                            f"vLLM omitted sampled token {token_id} from processed logprobs"
-                                        )
-                                    logprobs.append(float(selected.logprob))
+                                    logprobs.append(sampled_logprob(choices, token_id))
                                     if top_k > 0:
                                         ids_row, lps_row = center_rows_from_choices(choices, top_k)
                                         center_ids.append(ids_row)

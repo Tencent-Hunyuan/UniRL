@@ -266,6 +266,11 @@ class Qwen3ARStep(ARStep):
         self, logits: torch.Tensor, center_top_k: int
     ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         """Sample one token plus sampler top-k ``(ids [B, K], log-probs [B, K])`` from the same distribution."""
+        if self.top_p != 1.0:
+            raise ValueError(
+                "Qwen3ARStep.sample_with_center: local sampler reports pre-truncation log-probs; "
+                "score centering requires top_p=1 (use direct vLLM for top_p<1)"
+            )
         token_id, log_prob, center_ids, center_logp = self._sample(logits, center_top_k=center_top_k)
         if center_ids is None or center_logp is None:
             raise ValueError("Qwen3ARStep.sample_with_center: center_top_k must be > 0")
