@@ -6,7 +6,7 @@ import inspect
 import logging
 from contextlib import nullcontext
 from types import MethodType
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import torch
 import torch.distributed as dist
@@ -22,6 +22,7 @@ from unirl.models.types.ar import (
     pack_generated_text_segment,
     resolve_ar_stop_ids,
 )
+from unirl.models.types.replay_result import ReplayResult
 from unirl.types.segments import TextSegment
 from unirl.utils.dtypes import parse_torch_dtype
 
@@ -51,6 +52,7 @@ def _replay_aware_forward(
     prompt_len: Optional[int] = None,
     temperature: float = 1.0,
     autocast_dtype: Optional[torch.dtype] = None,
+    center_ids: Optional[torch.Tensor] = None,
     **kw: Any,
 ) -> Any:
     """Dual-mode ``forward``: padded ``[B, T_max]`` fp32 log-probs, chunked so ``[B, L, vocab]`` never materializes."""
@@ -76,27 +78,39 @@ def _replay_aware_forward(
     resp_hidden = hidden[:, prompt_len - 1 : prompt_len - 1 + T_max, :]
     forbidden_ids = _reserved_generation_token_ids(self)
 
-    def _logp_chunk(h: torch.Tensor, tok: torch.Tensor) -> torch.Tensor:
+    def _logp_chunk(h: torch.Tensor, tok: torch.Tensor, center: Optional[torch.Tensor] = None) -> Any:
         lf = self.lm_head(h).float() / T
         if forbidden_ids:
             forbidden = torch.tensor(forbidden_ids, device=lf.device, dtype=torch.long)
             lf = lf.index_fill(-1, forbidden, float("-inf"))
         chosen = lf.gather(-1, tok.unsqueeze(-1)).squeeze(-1)
-        return chosen - torch.logsumexp(lf, dim=-1)
+        lse = torch.logsumexp(lf, dim=-1)
+        if center is None:
+            return chosen - lse
+        return chosen - lse, lf.gather(-1, center) - lse.unsqueeze(-1)
 
     bsz = resp_hidden.size(0)
     chunk = max(64, 2048 // max(1, bsz))
     parts: List[torch.Tensor] = []
+    center_parts: List[torch.Tensor] = []
     for s in range(0, T_max, chunk):
         h = resp_hidden[:, s : s + chunk, :]
         tok = response_tokens[:, s : s + chunk]
+        center = None if center_ids is None else center_ids[:, s : s + chunk]
         if torch.is_grad_enabled() and h.requires_grad:
-            parts.append(checkpoint(_logp_chunk, h, tok, use_reentrant=False))
+            out = checkpoint(_logp_chunk, h, tok, center, use_reentrant=False)
         else:
-            parts.append(_logp_chunk(h, tok))
+            out = _logp_chunk(h, tok, center)
+        if center is None:
+            parts.append(out)
+        else:
+            parts.append(out[0])
+            center_parts.append(out[1])
     if not parts:
-        return resp_hidden.new_zeros((bsz, 0), dtype=torch.float32)
-    return torch.cat(parts, dim=1)
+        empty = resp_hidden.new_zeros((bsz, 0), dtype=torch.float32)
+        return empty if center_ids is None else (empty, empty.new_zeros((bsz, 0, center_ids.shape[-1])))
+    result = torch.cat(parts, dim=1)
+    return result if center_ids is None else (result, torch.cat(center_parts, dim=1))
 
 
 class Qwen3_5ARStep(ARStep):
@@ -215,6 +229,8 @@ def _dense_flash_attention_kwargs(input_ids: torch.Tensor) -> Dict[str, Any]:
 
 class Qwen3_5ARStage(ARStage[Qwen3_5ARConditions]):
     """Rollout-level AR stage for Qwen3.5 (dense + MoE, hybrid GDN attention)."""
+
+    supports_center_replay = True
 
     def __init__(
         self,
@@ -394,9 +410,17 @@ class Qwen3_5ARStage(ARStage[Qwen3_5ARConditions]):
         *,
         segment: TextSegment,
         temperature: float = 1.0,
-    ) -> torch.Tensor:
+        center_ids: Optional[torch.Tensor] = None,
+    ) -> Union[torch.Tensor, ReplayResult]:
         """Replay per-token log-probs; returns packed varlen ``[total_tokens]``."""
-        return self.padding_replay(conditions, segment=segment, temperature=temperature)
+        if center_ids is not None and (
+            segment.tokens is None
+            or center_ids.ndim != 2
+            or center_ids.shape[0] != segment.tokens.shape[0]
+            or center_ids.shape[1] == 0
+        ):
+            raise ValueError("Qwen3_5ARStage.replay: center_ids must have shape [total_tokens, K] with K > 0")
+        return self.padding_replay(conditions, segment=segment, temperature=temperature, center_ids=center_ids)
 
     def padding_replay(
         self,
@@ -404,8 +428,11 @@ class Qwen3_5ARStage(ARStage[Qwen3_5ARConditions]):
         *,
         segment: TextSegment,
         temperature: float = 1.0,
-    ) -> torch.Tensor:
+        center_ids: Optional[torch.Tensor] = None,
+    ) -> Union[torch.Tensor, ReplayResult]:
         """Dense ``[B, P_max + T_max]`` padded replay with chunked logp."""
+        if center_ids is not None and temperature != 1.0:
+            raise ValueError("Qwen3_5ARStage.padding_replay: score centering requires temperature=1.0")
         if conditions.prompt is None or conditions.prompt.input_ids is None:
             raise ValueError("Qwen3_5ARStage.padding_replay: conditions.prompt.input_ids is None")
         if conditions.prompt.attention_mask is None:
@@ -420,6 +447,8 @@ class Qwen3_5ARStage(ARStage[Qwen3_5ARConditions]):
 
         pv = concat_optional_tensors(conditions.pixel_values)
         igt = concat_optional_tensors(conditions.image_grid_thw)
+        if center_ids is not None and (pv is not None or igt is not None):
+            raise ValueError("Qwen3_5ARStage: score centering currently supports text-only inputs")
         if pv is not None:
             pv = pv.to(device)
         if igt is not None:
@@ -451,6 +480,11 @@ class Qwen3_5ARStage(ARStage[Qwen3_5ARConditions]):
         T_max = max(lengths) if lengths else 0
         response_tokens = torch.full((batch_size, T_max), pad_id, dtype=torch.long, device=device)
         response_mask = torch.zeros((batch_size, T_max), dtype=torch.long, device=device)
+        response_center = (
+            None
+            if center_ids is None
+            else torch.zeros((batch_size, T_max, center_ids.shape[1]), dtype=torch.long, device=device)
+        )
         cu = [int(c) for c in segment.cu_seqlens.tolist()]
         for b in range(batch_size):
             n = lengths[b]
@@ -458,6 +492,8 @@ class Qwen3_5ARStage(ARStage[Qwen3_5ARConditions]):
                 continue
             response_tokens[b, :n] = segment.tokens[cu[b] : cu[b] + n].to(device=device, dtype=torch.long)
             response_mask[b, :n] = 1
+            if response_center is not None:
+                response_center[b, :n] = center_ids[cu[b] : cu[b] + n].to(device=device, dtype=torch.long)
 
         for token_id in _reserved_generation_token_ids(self.model.transformer):
             if bool(((response_tokens == token_id) & response_mask.bool()).any().item()):
@@ -502,26 +538,40 @@ class Qwen3_5ARStage(ARStage[Qwen3_5ARConditions]):
             "temperature": temperature,
             "autocast_dtype": (self.autocast_dtype if device.type == "cuda" else None),
         }
+        if response_center is not None:
+            forward_kwargs["center_ids"] = response_center
         forward_kwargs.update(_dense_flash_attention_kwargs(full_ids))
         if pv is not None:
             forward_kwargs["pixel_values"] = pv
         if igt is not None:
             forward_kwargs["image_grid_thw"] = igt
 
-        per_token = self.model.transformer(**forward_kwargs)
+        result = self.model.transformer(**forward_kwargs)
+        per_token, per_center = result if center_ids is not None else (result, None)
 
         if T_max == 0:
-            return torch.zeros(0, dtype=self.logprob_dtype, device=device)
+            empty = torch.zeros(0, dtype=self.logprob_dtype, device=device)
+            return (
+                empty
+                if center_ids is None
+                else ReplayResult(empty, center_log_probs=empty.new_zeros((0, center_ids.shape[1])))
+            )
 
         flat: List[torch.Tensor] = []
+        flat_center: List[torch.Tensor] = []
         for b in range(batch_size):
             n = lengths[b]
             if n == 0:
                 continue
             flat.append(per_token[b, :n])
+            if per_center is not None:
+                flat_center.append(per_center[b, :n])
         if not flat:
             return torch.zeros(0, dtype=self.logprob_dtype, device=device)
-        return torch.cat(flat, dim=0).to(dtype=self.logprob_dtype)
+        log_probs = torch.cat(flat, dim=0).to(dtype=self.logprob_dtype)
+        if center_ids is None:
+            return log_probs
+        return ReplayResult(log_probs, center_log_probs=torch.cat(flat_center, dim=0).to(dtype=self.logprob_dtype))
 
 
 __all__ = ["Qwen3_5ARStage", "Qwen3_5ARStep"]

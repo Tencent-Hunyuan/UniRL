@@ -516,6 +516,7 @@ class ARTrainer(BaseTrainer):
             self.sampling_params["ar"],
             samples_per_prompt=self.eval_samples_per_prompt,
             temperature=self.eval_temperature,
+            logprob_top_k=0,
         )
         eval_sp = {**self.sampling_params, "ar": eval_ar}
         eval_batches = self.data_source.iter_eval_batches(

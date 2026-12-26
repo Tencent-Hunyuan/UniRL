@@ -141,9 +141,11 @@ class TextLMAdapter(ModelAdapter):
     ) -> Dict[str, Any]:
         """The sampling fields every ``/generate`` payload carries."""
         block = dict(sampling.block)
+        if sampling.logprob_top_k > 0 and self.model_family == "qwen3_5_text":
+            require(block.get("temperature") == 1.0, "Qwen3.5 score centering requires temperature=1")
         if self._response_forbidden_token_ids:
             require(
-                sampling.logprob_top_k == 0,
+                sampling.logprob_top_k == 0 or self.model_family == "qwen3_5_text",
                 "score centering does not support response_forbidden_tokens: replay does not apply logit bias",
             )
             logit_bias = dict(block.get("logit_bias") or {})
@@ -211,6 +213,11 @@ class TextLMAdapter(ModelAdapter):
             ids_rows, logp_rows = [], []
             for r in raw:
                 require(len(r.logprobs) == len(r.token_ids), "sampled log-probs must align with token_ids")
+                if self.model_family == "qwen3_5_text":
+                    require(
+                        all(token not in self._response_forbidden_token_ids for token in r.token_ids),
+                        "Qwen3.5 rollout sampled a forbidden placeholder token",
+                    )
                 ids = r.center_ids if r.center_ids is not None else []
                 logps = r.center_log_probs if r.center_log_probs is not None else []
                 require(
@@ -220,6 +227,14 @@ class TextLMAdapter(ModelAdapter):
                 for id_row, logp_row in zip(ids, logps, strict=True):
                     require(len(id_row) == len(logp_row) <= width, "invalid center candidate width")
                     require(any(math.isfinite(lp) for lp in logp_row), "center candidate row has no finite log-probs")
+                    if self.model_family == "qwen3_5_text":
+                        require(
+                            all(
+                                token not in self._response_forbidden_token_ids or not math.isfinite(lp)
+                                for token, lp in zip(id_row, logp_row, strict=True)
+                            ),
+                            "Qwen3.5 center candidates contain a finite forbidden-token log-prob",
+                        )
                 ids_rows.append(
                     torch.tensor([row + [0] * (width - len(row)) for row in ids], dtype=torch.long).reshape(-1, width)
                 )
@@ -289,4 +304,17 @@ class TextLMAdapter(ModelAdapter):
         return per_sample, prompt_index
 
 
-__all__ = ["TextLMAdapter"]
+@register_adapter("qwen3_5_text")
+class Qwen3_5TextAdapter(TextLMAdapter):
+    """Text adapter with Qwen3.5 placeholder masking."""
+
+    def validate(self) -> None:
+        super().validate()
+        require(
+            set(self.cfg.response_forbidden_tokens or ()) == {"<|image_pad|>", "<|video_pad|>"},
+            "qwen3_5_text requires exactly the image and video placeholder tokens to be forbidden",
+        )
+        require(self.cfg.image_token is None, "qwen3_5_text supports text-only rollouts")
+
+
+__all__ = ["TextLMAdapter", "Qwen3_5TextAdapter"]
