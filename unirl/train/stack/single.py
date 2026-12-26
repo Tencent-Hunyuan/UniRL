@@ -169,6 +169,31 @@ class TrainStack(BaseTrainStack):
                 "%s._run_update: no micro reported backward; skipping optimizer step.",
                 type(self).__name__,
             )
+        monitor_entropy = getattr(self.algorithm, "monitor_entropy", False)
+        if monitor_entropy:
+            indices = [i for i, result in enumerate(micro_results) if "policy_entropy_sum" in result.metrics]
+            if indices:
+                totals = torch.stack(
+                    [
+                        torch.stack(
+                            [
+                                micro_results[i].metrics["policy_entropy_sum"],
+                                micro_results[i].metrics["policy_entropy_count"],
+                            ]
+                        )
+                        for i in indices
+                    ]
+                ).tolist()
+                for i, (total, count) in zip(indices, totals):
+                    micro_results[i] = replace(
+                        micro_results[i],
+                        metrics={
+                            **micro_results[i].metrics,
+                            "policy_entropy_sum": total,
+                            "policy_entropy_count": count,
+                            "policy_entropy": total / count if count else 0.0,
+                        },
+                    )
         _materialize_micro_results(micro_results)
         total_loss = 0.0
         for result, scale in zip(micro_results, loss_scales):
@@ -176,6 +201,16 @@ class TrainStack(BaseTrainStack):
         aggregated_metrics: Mapping[str, object] = aggregate_numeric_metrics(
             [r.metrics for r in micro_results if r.metrics]
         )
+        if monitor_entropy:
+            local_entropy = [
+                aggregated_metrics.get("policy_entropy_sum", 0.0),
+                aggregated_metrics.get("policy_entropy_count", 0.0),
+            ]
+            rank_info = self.rank_info
+            if rank_info is not None and (
+                rank_info.tp_rank != 0 or rank_info.sp_rank != 0 or not rank_info.is_pipeline_last_stage
+            ):
+                local_entropy = [0.0, 0.0]
         if torch.cuda.is_available():
             # CUDA memory footprint per optimizer step (leak diagnosis: tp2 path showed progressive OOM).
             aggregated_metrics = {
@@ -184,7 +219,17 @@ class TrainStack(BaseTrainStack):
                 "cuda_reserved_gb": torch.cuda.memory_reserved() / 2**30,
             }
 
-        (global_loss_sum,) = self._all_reduce_sums([total_loss])
+        if monitor_entropy:
+            global_loss_sum, entropy_sum, entropy_count = self._all_reduce_sums([total_loss, *local_entropy])
+            aggregated_metrics = {
+                **aggregated_metrics,
+                "policy_entropy_sum": entropy_sum,
+                "policy_entropy_count": entropy_count,
+                "policy_entropy": entropy_sum / entropy_count if entropy_count else 0.0,
+            }
+
+        else:
+            (global_loss_sum,) = self._all_reduce_sums([total_loss])
         total_loss = global_loss_sum / self.fsdp_backend.gradient_average_world_size()
         if global_weight is not None:
             aggregated_metrics = {**aggregated_metrics, "global_loss_weight": global_weight}
