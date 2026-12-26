@@ -468,6 +468,7 @@ class StageAlgorithm(Remote, ABC):
     first_update_self_anchor: bool = False
     requires_per_sample_sde_index: bool = False
     recomputes_anchor: bool = False
+    supports_first_update_ratio: Optional[bool] = None
     anchor_fields: Tuple[str, ...] = ()
     loss_agg_mode: Optional[str] = None  # LossAggMode value; None = no AR token reduction
 

@@ -158,6 +158,10 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   no sampling top-k, forbidden-token bias, or vLLM `ignore_eos`. GRPO's `sampling_temperature` must
   also be 1. SGLang and vLLM sampler probability semantics and real training remain unverified;
   validate the deployed engine version before relying on these log-probs as the sampling distribution.
+- **GRPO REINFORCE is opt-in** — `reinforce: true` uses `-advantage * log_prob` without PPO clipping or
+  importance weights. With `score_centering: true`, set `score_centering_is: none`. The default
+  `reinforce: false` preserves the existing PPO and score-centering paths. Reusing rollout data after
+  policy updates or sampling with a different policy makes the unweighted estimate off-policy.
 - **AR `sampling_temperature` must equal the rollout `sampling.temperature`** —
   `ARStage.replay` rescales logits by it (`log_softmax(logits / T)`) to match SGLang's
   distribution; when unset it silently falls back to the `ARSamplingParams` default,

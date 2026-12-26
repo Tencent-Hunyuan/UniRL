@@ -72,6 +72,11 @@ class TrainStack(BaseTrainStack):
                 f"{type(self).__name__}.first_update_ratio_tol must be finite and > 0 when set; "
                 f"got {first_update_ratio_tol}."
             )
+        if first_update_ratio_tol is not None and algorithm.supports_first_update_ratio is False:
+            raise ValueError(
+                f"{type(self).__name__}.first_update_ratio_tol requires ratio_min and ratio_max metrics; "
+                f"the configured {type(algorithm).__name__} does not provide them."
+            )
         self.algorithm = algorithm
         self.first_update_ratio_tol = first_update_ratio_tol
         self.update_planner = UpdatePlanner(

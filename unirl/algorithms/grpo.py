@@ -24,6 +24,7 @@ from .base import (
     rollout_replay_k3,
     rollout_replay_logp_absdiff,
     score_centered_scores,
+    select_active_tokens,
     typed_conditions,
     zero_loss_backward,
 )
@@ -36,6 +37,7 @@ class GRPOConfig(BaseAlgorithmConfig):
     clip_range: float = 1e-4
     clip_schedule: str = "constant"
     old_logp_source: str = "rollout"
+    reinforce: bool = False
     score_centering: bool = False
     score_centering_is: str = "ppo"
 
@@ -50,7 +52,11 @@ class GRPO(StageAlgorithm):
 
     @property
     def recomputes_anchor(self) -> bool:
-        return self.old_logp_source == "replay"
+        return not self.reinforce and self.old_logp_source == "replay"
+
+    @property
+    def supports_first_update_ratio(self) -> bool:
+        return not self.reinforce and not self.score_centering
 
     def __init__(
         self,
@@ -66,6 +72,7 @@ class GRPO(StageAlgorithm):
         conditions_cls: Optional[Type[Any]] = None,
         old_logp_source: str = "rollout",
         sampling_temperature: Optional[float] = None,
+        reinforce: bool = False,
         score_centering: bool = False,
         score_centering_is: str = "ppo",
     ) -> None:
@@ -91,6 +98,8 @@ class GRPO(StageAlgorithm):
 
             sampling_temperature = ARSamplingParams.__dataclass_fields__["temperature"].default
         self.sampling_temperature = float(sampling_temperature)
+        require(isinstance(reinforce, bool), f"GRPO: reinforce must be a bool; got {reinforce!r}")
+        self.reinforce = reinforce
         self.score_centering = bool(score_centering)
         self.score_centering_is = str(score_centering_is).strip().lower()
         require(
@@ -98,6 +107,10 @@ class GRPO(StageAlgorithm):
             f"GRPO: score_centering_is must be 'ppo' or 'none'; got {score_centering_is!r}",
         )
         if self.score_centering:
+            require(
+                not self.reinforce or self.score_centering_is == "none",
+                "GRPO: reinforce=True with score centering requires score_centering_is='none'",
+            )
             require(
                 self.sampling_temperature == 1.0,
                 "GRPO: score centering requires sampling_temperature=1 to match the supported sampler configuration",
@@ -120,6 +133,8 @@ class GRPO(StageAlgorithm):
         segment: "TextSegment",
     ) -> None:
         """Freeze the selected rollout- or replay-sourced old-policy anchor."""
+        if self.reinforce:
+            return
         prepare_ar_logp_anchor(
             stage=self.stage,
             conditions=conditions,
@@ -194,6 +209,10 @@ class GRPO(StageAlgorithm):
                 mask=segment.loss_mask,
             )
             loss_per_elem = -adv_per_token * scores
+        elif self.reinforce:
+            loss_per_elem = -adv_per_token.detach() * new_logp
+            (active_logp,) = select_active_tokens(segment.loss_mask, new_logp)
+            ratio_metrics = {"reinforce": active_logp.new_ones(())} if active_logp.numel() else {}
         else:
             loss_per_elem, ratio_metrics = grpo_clip_loss(
                 new_logp=new_logp,

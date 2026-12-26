@@ -197,6 +197,7 @@ algorithm:
   # 1.0 — must equal sampling.temperature below so replay's log_softmax(logits/T)
   # matches the SGLang sampler's tempered output_token_logprobs (ratio_mean ≈ 1).
   sampling_temperature: ${sampling.temperature}
+  reinforce: false # true selects REINFORCE; with score centering set score_centering_is: none
   # Score centering ON. score_centering_is=ppo: the clip_range/clip_range_high above
   # define the IS band [0.8, 1.2] (w=r inside, w=0 outside; negative advantages also
   # cap at the dual-clip 3.0) and the centering mass is q*w. Set to `none` for vanilla
