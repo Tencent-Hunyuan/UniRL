@@ -382,6 +382,9 @@ class StageAlgorithm(Remote, ABC):
     anchor_fields: Tuple[str, ...] = ()
     loss_agg_mode: Optional[str] = None  # LossAggMode value; None = no AR token reduction
 
+    def prepare_anchor(self, part: "Part") -> None:
+        """Select per-part anchor state before the stack replays training micros."""
+
     @property
     def update_group_size(self) -> Optional[int]:
         """Optional prompt group size for prompt-balanced two-update membership."""
