@@ -218,7 +218,7 @@ def grpo_clip_loss(
     return loss_per_elem, metrics
 
 
-_SC_EPS = 1e-6  # tail-mass floor for the score-centering rho ratio
+_SC_EPS = 1e-6  # trainer tail-mass denominator floor in the score-centering rho ratio
 _SC_DUAL_CLIP = 3.0  # PPO dual-clip bound for negative advantages (reference grid)
 
 
@@ -238,20 +238,6 @@ def _sc_log_mass(
         (log_p >= lo) & (log_p <= log_q + math.log(_SC_DUAL_CLIP)),
     )
     return torch.where(in_band, log_p, torch.full_like(log_p, -math.inf))
-
-
-def _ppo_band_weight(
-    log_ratio: torch.Tensor,
-    advantages: torch.Tensor,
-    *,
-    clip_range: float,
-    clip_range_high: Optional[float] = None,
-) -> torch.Tensor:
-    """Detached PPO-band IS weight ``w(r)``; ``r`` inside the band, ``0`` outside it."""
-    high = clip_range if clip_range_high is None else clip_range_high
-    clipped = log_ratio.detach().float().clamp(min=-20.0, max=20.0)
-    positive = advantages.detach() >= 0
-    return torch.exp(_sc_log_mass(clipped, torch.zeros_like(clipped), positive, 1.0 - clip_range, 1.0 + high)).detach()
 
 
 def score_centered_scores(
@@ -289,11 +275,12 @@ def score_centered_scores(
     else:
         high = clip_range if clip_range_high is None else clip_range_high
         low = 1.0 - clip_range
-        w_token = _ppo_band_weight(new_logp - old_logp, advantages, clip_range=clip_range, clip_range_high=high)
+        log_ratio = (new_logp - old_logp).detach().float().clamp(min=-20.0, max=20.0)
+        w_token = torch.exp(_sc_log_mass(log_ratio, torch.zeros_like(log_ratio), pos, low, 1.0 + high)).detach()
         mass = torch.exp(_sc_log_mass(head_new.detach(), head_old, pos.unsqueeze(-1), low, 1.0 + high))
     p_head = torch.exp(head_new.detach()) * valid
     q_head = torch.exp(head_old) * valid
-    rho = (1.0 - q_head.sum(-1)).clamp_min(_SC_EPS) / (1.0 - p_head.sum(-1)).clamp_min(_SC_EPS)
+    rho = (1.0 - q_head.sum(-1)).clamp_min(0.0) / (1.0 - p_head.sum(-1)).clamp_min(_SC_EPS)
     if is_mode == "none":
         alpha = rho
     else:

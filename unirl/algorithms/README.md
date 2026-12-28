@@ -142,7 +142,7 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   D3 targets synchronous same-family SD3.5-M teachers; Wan2.1 / other-family
   end-to-end validation remains D4 work.
 - **GRPO score centering needs the sampler top-k head end to end** —
-  set `sampling.logprob_top_k > 0` so the engine stores per-token `center_ids`/`center_log_probs`
+  set the actual generation config's `logprob_top_k > 0` so the engine stores per-token `center_ids`/`center_log_probs`
   (`[total_tokens, K]`) on the `TextSegment`, and use a stage with `supports_center_replay=True`
   (`Qwen3ARStage` and text-only `Qwen3_5ARStage`; other AR stages raise at algorithm construction). It also requires
   `old_logp_source: rollout`: the centering mass is the sampler distribution `q`, so a replay-sourced
@@ -166,7 +166,8 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   local `Qwen3ARStep` sampler report pre-truncation probabilities, so `top_p < 1` with
   `logprob_top_k > 0` is unsupported there and requires `top_p = 1`. Validate the deployed vLLM
   version (pinned `0.28.0`) before relying on `processed_logprobs` semantics; real training remains
-  unverified.
+  unverified. `AgenticTrainer` reads per-turn sampling from `rollout.config.episode_sampling`, so that field's
+  `logprob_top_k` must be positive when score centering is enabled.
   Qwen3.5 examples: [dense](../../examples/ar/qwen3_5_grpo_score_centering_9b_base_dapo_sglang.yaml) and
   [MoE](../../examples/ar/qwen3_5_moe_grpo_score_centering_35b_a3b_base_dapo_sglang.yaml).
 - **GRPO REINFORCE is opt-in** — `reinforce: true` uses `-advantage * log_prob` without PPO clipping or

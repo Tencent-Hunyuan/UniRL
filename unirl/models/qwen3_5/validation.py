@@ -51,6 +51,7 @@ def validate_training_contract(
     backend_cfg: DictConfig,
     rollout_cfg: DictConfig,
     stack_cfg: DictConfig,
+    algorithm_cfg: DictConfig,
 ) -> None:
     """Validate the Qwen3.5 FSDP2/VeOmni + SGLang execution path."""
     backend_target = _target(backend_cfg)
@@ -127,6 +128,12 @@ def validate_training_contract(
         f"{sorted(required_placeholders)}. Replaying a placeholder as a text "
         "action is undefined.",
     )
+    if algorithm_cfg.get("score_centering", False) is True:
+        require(
+            engine_cfg.get("model_family") == "qwen3_5_text" and forbidden_tokens == required_placeholders,
+            "Qwen3.5 score centering requires model_family='qwen3_5_text' and exactly the image/video "
+            "placeholders in response_forbidden_tokens so sampler and replay use the same support.",
+        )
 
 
 __all__ = ["validate_training_contract"]

@@ -166,6 +166,9 @@ class AgenticTrainer(BaseTrainer):
         if episode is None:
             raise ValueError("rollout.config.episode_sampling is required")
         if algorithm_cfg.get("score_centering", False):
+            episode_top_k = episode.get("logprob_top_k", 0)
+            if type(episode_top_k) is not int or episode_top_k <= 0:
+                raise ValueError("agentic score centering requires episode_sampling.logprob_top_k > 0")
             for config, key in (
                 (sampling_cfg, "temperature"),
                 (episode, "temperature"),

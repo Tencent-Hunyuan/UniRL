@@ -61,6 +61,7 @@ class AsyncARTrainer(AsyncRolloutTrainerMixin, ARTrainer):
             backend_cfg=backend_cfg,
             rollout_cfg=rollout_cfg,
             stack_cfg=stack_cfg,
+            algorithm_cfg=algorithm_cfg,
         )
         algorithm_cls = get_class(algorithm_cfg["_target_"])
         if algorithm_cls.requires_backend or not algorithm_cls.requires_advantages:

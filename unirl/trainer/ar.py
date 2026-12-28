@@ -40,8 +40,9 @@ def ar_preflight(
     backend_cfg: DictConfig,
     rollout_cfg: DictConfig,
     stack_cfg: DictConfig,
+    algorithm_cfg: DictConfig,
 ) -> Set[str]:
-    """Model-blind pre-flight shared by :class:`ARTrainer` and ``AsyncARTrainer``."""
+    """Model-contract pre-flight shared by :class:`ARTrainer` and ``AsyncARTrainer``."""
     target = pipeline_cfg["_target_"]
     parts = target.split(".")
     if target.startswith("unirl.models.") and len(parts) > 3:
@@ -54,6 +55,7 @@ def ar_preflight(
                     backend_cfg=backend_cfg,
                     rollout_cfg=rollout_cfg,
                     stack_cfg=stack_cfg,
+                    algorithm_cfg=algorithm_cfg,
                 )
     allowed: Set[str] = {"text", "image", "video"}
     resolved = get_object(target)
@@ -98,6 +100,7 @@ class ARTrainer(BaseTrainer):
             backend_cfg=backend_cfg,
             rollout_cfg=rollout_cfg,
             stack_cfg=stack_cfg,
+            algorithm_cfg=algorithm_cfg,
         )
         # Teacher-anchored algorithms declare requires_backend / requires_advantages=False
         # (mirrors DiffusionTrainer._build_train_side); validate before building anything so a

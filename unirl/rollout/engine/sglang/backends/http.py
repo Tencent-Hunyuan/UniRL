@@ -217,7 +217,6 @@ def parse_generate_response(response: Any) -> List[_HTTPRawResult]:
                     "sglang returned mismatched token/top-logprob lengths: "
                     f"{len(output_token_ids)} vs {len(top_logprobs)}"
                 )
-            width = max((len(row) for row in top_logprobs), default=0)
             center_ids = []
             center_log_probs = []
             for row in top_logprobs:
@@ -230,8 +229,6 @@ def parse_generate_response(response: Any) -> List[_HTTPRawResult]:
                         )
                     lps.append(float(entry[0]))
                     ids.append(int(entry[1]))
-                ids.extend([0] * (width - len(ids)))
-                lps.extend([float("-inf")] * (width - len(lps)))
                 center_ids.append(ids)
                 center_log_probs.append(lps)
 

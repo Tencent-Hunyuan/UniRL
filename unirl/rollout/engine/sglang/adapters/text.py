@@ -213,6 +213,10 @@ class TextLMAdapter(ModelAdapter):
             ids_rows, logp_rows = [], []
             for r in raw:
                 require(len(r.logprobs) == len(r.token_ids), "sampled log-probs must align with token_ids")
+                require(
+                    all(math.isfinite(lp) and lp <= 0.0 for lp in r.logprobs),
+                    "sampled log-probs must be finite and nonpositive",
+                )
                 if self.model_family == "qwen3_5_text":
                     require(
                         all(token not in self._response_forbidden_token_ids for token in r.token_ids),
@@ -226,6 +230,10 @@ class TextLMAdapter(ModelAdapter):
                 )
                 for id_row, logp_row in zip(ids, logps, strict=True):
                     require(len(id_row) == len(logp_row) <= width, "invalid center candidate width")
+                    require(
+                        all((math.isfinite(lp) and lp <= 0.0) or lp == float("-inf") for lp in logp_row),
+                        "center candidate log-probs must be finite and nonpositive or -inf padding",
+                    )
                     require(any(math.isfinite(lp) for lp in logp_row), "center candidate row has no finite log-probs")
                     if self.model_family == "qwen3_5_text":
                         require(
@@ -248,22 +256,6 @@ class TextLMAdapter(ModelAdapter):
                 log_probs=[torch.tensor(r.logprobs, dtype=torch.float32) for r in raw],
                 center_ids=ids_rows,
                 center_log_probs=logp_rows,
-            )
-        if raw and getattr(raw[0], "center_ids", None) is not None:
-            for r in raw:
-                require(
-                    r.center_ids is not None and r.center_log_probs is not None,
-                    f"{type(self).__name__}.build_segment: center_ids/center_log_probs must be present on every candidate",
-                )
-                require(
-                    len(r.center_ids) == len(r.token_ids) and len(r.center_log_probs) == len(r.token_ids),
-                    f"{type(self).__name__}.build_segment: center rows must align with token_ids",
-                )
-            return TextSegment.pack(
-                tokens=[torch.tensor(r.token_ids, dtype=torch.long) for r in raw],
-                log_probs=[torch.tensor(r.logprobs, dtype=torch.float32) for r in raw],
-                center_ids=[torch.tensor(r.center_ids, dtype=torch.long) for r in raw],
-                center_log_probs=[torch.tensor(r.center_log_probs, dtype=torch.float32) for r in raw],
             )
         return TextSegment.pack(
             tokens=[torch.tensor(r.token_ids, dtype=torch.long) for r in raw],
