@@ -83,6 +83,7 @@ class AgenticTrainer(BaseTrainer):
         self._validate_config(
             cfg=cfg,
             batch_size=batch_size,
+            pipeline_cfg=pipeline_cfg,
             rollout_cfg=rollout_cfg,
             sampling_cfg=sampling_cfg,
             algorithm_cfg=algorithm_cfg,
@@ -141,6 +142,7 @@ class AgenticTrainer(BaseTrainer):
         *,
         cfg: DictConfig,
         batch_size: int,
+        pipeline_cfg: DictConfig,
         rollout_cfg: DictConfig,
         sampling_cfg: DictConfig,
         algorithm_cfg: DictConfig,
@@ -166,6 +168,8 @@ class AgenticTrainer(BaseTrainer):
         if episode is None:
             raise ValueError("rollout.config.episode_sampling is required")
         if algorithm_cfg.get("score_centering", False):
+            if str(pipeline_cfg["_target_"]).startswith("unirl.models.qwen3_5."):
+                raise ValueError("Qwen3.5 score centering requires a direct SGLang rollout, not AgenticTrainer")
             episode_top_k = episode.get("logprob_top_k", 0)
             if type(episode_top_k) is not int or episode_top_k <= 0:
                 raise ValueError("agentic score centering requires episode_sampling.logprob_top_k > 0")

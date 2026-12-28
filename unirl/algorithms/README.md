@@ -149,7 +149,7 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   anchor would mix two different `q` definitions (token weight vs head mass) and silently break the
   drift cancellation. `score_centering_is: ppo` (GRPO default) reuses `clip_range`/`clip_range_high`
   as the IS band `[1-clip_range, 1+clip_range_high]` with outside=`drop` and the reference dual-clip
-  `3.0` for negative advantages; `none` is vanilla centering (`w=1`). GSPO score centering is disabled
+  `3.0` for negative advantages; `none` is vanilla centering (`w=1`). GSPO has no score-centering option
   until its sequence weighting is independently validated. The tail
   term `alpha*E_p[log p]` is omitted from the loss value — it is fully stop-gradient with zero
   gradient, so only the reported loss differs from the reference `losses.py` form, never the update.
@@ -166,8 +166,11 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   local `Qwen3ARStep` sampler report pre-truncation probabilities, so `top_p < 1` with
   `logprob_top_k > 0` is unsupported there and requires `top_p = 1`. Validate the deployed vLLM
   version (pinned `0.28.0`) before relying on `processed_logprobs` semantics; real training remains
-  unverified. `AgenticTrainer` reads per-turn sampling from `rollout.config.episode_sampling`, so that field's
-  `logprob_top_k` must be positive when score centering is enabled.
+  unverified. Qwen3.5 score centering is limited to direct SGLang with the `qwen3_5_text` adapter and its exact
+  placeholder mask. `AgenticTrainer` reads per-turn sampling from `rollout.config.episode_sampling`, so that
+  field's `logprob_top_k` must be positive. Agentic centering requires
+  `sampling.temperature`, `rollout.config.episode_sampling.temperature`, and
+  `algorithm.sampling_temperature` to equal `1.0`; unset values default to `1.0`.
   Qwen3.5 examples: [dense](../../examples/ar/qwen3_5_grpo_score_centering_9b_base_dapo_sglang.yaml) and
   [MoE](../../examples/ar/qwen3_5_moe_grpo_score_centering_35b_a3b_base_dapo_sglang.yaml).
 - **GRPO REINFORCE is opt-in** — `reinforce: true` uses `-advantage * log_prob` without PPO clipping or

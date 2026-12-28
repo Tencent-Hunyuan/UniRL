@@ -31,7 +31,6 @@ class GSPOConfig(BaseAlgorithmConfig):
     clip_range: float = 3e-4
     clip_schedule: str = "constant"
     old_logp_source: str = "rollout"
-    score_centering: bool = False
 
 
 class GSPO(StageAlgorithm):
@@ -58,7 +57,6 @@ class GSPO(StageAlgorithm):
         conditions_cls: Optional[Type[Any]] = None,
         sampling_temperature: Optional[float] = None,
         old_logp_source: str = "rollout",
-        score_centering: bool = False,
     ) -> None:
         super().__init__()
         if stage is None and pipeline is None:
@@ -78,8 +76,6 @@ class GSPO(StageAlgorithm):
         self.old_logp_source = str(old_logp_source).strip().lower()
         if self.old_logp_source not in ("rollout", "replay"):
             raise ValueError(f"GSPO: old_logp_source must be 'rollout' or 'replay'; got {old_logp_source!r}")
-        if score_centering:
-            raise NotImplementedError("GSPO score centering has not been independently validated")
 
     def prepare_segment(
         self,

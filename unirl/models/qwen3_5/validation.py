@@ -54,6 +54,14 @@ def validate_training_contract(
     algorithm_cfg: DictConfig,
 ) -> None:
     """Validate the Qwen3.5 FSDP2/VeOmni + SGLang execution path."""
+    rollout_target = _target(rollout_cfg)
+    score_centering = algorithm_cfg.get("score_centering", False) is True
+    if score_centering:
+        require(
+            rollout_target.endswith(_SGLANG_ROLLOUT_SUFFIX),
+            "Qwen3.5 score centering currently requires a direct SGLangRolloutEngine so sampler and replay "
+            "use the same placeholder mask.",
+        )
     backend_target = _target(backend_cfg)
     require(
         backend_target.endswith(_FSDP2_BACKEND_SUFFIXES),
@@ -87,7 +95,6 @@ def validate_training_contract(
         "VeOmni sequence parallelism keeps its transformers>=5.9.0 guard.",
     )
 
-    rollout_target = _target(rollout_cfg)
     if not rollout_target.endswith(_SGLANG_ROLLOUT_SUFFIX):
         return
 
@@ -128,7 +135,7 @@ def validate_training_contract(
         f"{sorted(required_placeholders)}. Replaying a placeholder as a text "
         "action is undefined.",
     )
-    if algorithm_cfg.get("score_centering", False) is True:
+    if score_centering:
         require(
             engine_cfg.get("model_family") == "qwen3_5_text" and forbidden_tokens == required_placeholders,
             "Qwen3.5 score centering requires model_family='qwen3_5_text' and exactly the image/video "

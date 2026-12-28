@@ -112,6 +112,15 @@ class GRPO(StageAlgorithm):
             f"GRPO: score_centering_is must be 'ppo' or 'none'; got {score_centering_is!r}",
         )
         if self.score_centering:
+            if self.score_centering_is == "ppo":
+                require(
+                    math.isfinite(self.clip_range) and self.clip_range >= 0.0,
+                    "GRPO: score_centering_is='ppo' requires finite nonnegative clip_range",
+                )
+                require(
+                    self.clip_range_high is None or math.isfinite(self.clip_range_high) and self.clip_range_high >= 0.0,
+                    "GRPO: score_centering_is='ppo' requires finite nonnegative clip_range_high",
+                )
             require(
                 not self.reinforce or self.score_centering_is == "none",
                 "GRPO: reinforce=True with score centering requires score_centering_is='none'",
