@@ -29,7 +29,7 @@ from unirl.types.advantages import finite_mean_std
 from unirl.types.primitives import Texts
 from unirl.types.sample import Part, Sample, _part_with_field
 from unirl.types.sample_id import child_id
-from unirl.types.sampling import BaseSamplingParams, total_samples_per_prompt
+from unirl.types.sampling import ARSamplingParams, BaseSamplingParams, total_samples_per_prompt
 from unirl.utils.graceful_shutdown import run_with_timeout
 
 logger = logging.getLogger(__name__)
@@ -173,6 +173,29 @@ class AgenticTrainer(BaseTrainer):
             episode_top_k = episode.get("logprob_top_k", 0)
             if type(episode_top_k) is not int or episode_top_k <= 0:
                 raise ValueError("agentic score centering requires episode_sampling.logprob_top_k > 0")
+            sample_top_k = episode.get("top_k", ARSamplingParams.__dataclass_fields__["top_k"].default)
+            if type(sample_top_k) is not int or sample_top_k > 0:
+                raise ValueError("agentic score centering requires episode_sampling.top_k <= 0")
+            inner = rollout_cfg.get("config", {}).get("inner")
+            inner_target = "" if inner is None else str(inner.get("_target_", ""))
+            if inner_target.endswith(".SGLangEngineConfig"):
+                top_p = episode.get("top_p", ARSamplingParams.__dataclass_fields__["top_p"].default)
+                if top_p != 1.0:
+                    raise ValueError("agentic score centering with SGLang requires episode_sampling.top_p=1.0")
+            elif inner_target.endswith(".VLLMEngineConfig"):
+                from unirl.rollout.engine.vllm.config import _DEFAULT_MAX_LOGPROBS
+
+                inner_engine_kwargs = inner.get("engine_kwargs", {})
+                max_logprobs = inner_engine_kwargs.get("max_logprobs", _DEFAULT_MAX_LOGPROBS)
+                if type(max_logprobs) is not int or max_logprobs < -1:
+                    raise ValueError("agentic score centering requires engine_kwargs.max_logprobs >= -1")
+                if max_logprobs >= 0 and episode_top_k > max_logprobs:
+                    raise ValueError(
+                        "agentic score centering requires inner.engine_kwargs.max_logprobs >= "
+                        "episode_sampling.logprob_top_k or -1"
+                    )
+            else:
+                raise ValueError("agentic score centering requires a SGLang or direct vLLM inner engine")
             for config, key in (
                 (sampling_cfg, "temperature"),
                 (episode, "temperature"),

@@ -169,7 +169,8 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   version (pinned `0.28.0`) before relying on `processed_logprobs` semantics; real training remains
   unverified. Qwen3.5 score centering is limited to direct SGLang with the `qwen3_5_text` adapter and its exact
   placeholder mask. `AgenticTrainer` reads per-turn sampling from `rollout.config.episode_sampling`, so that
-  field's `logprob_top_k` must be positive. Agentic centering requires
+  field's `logprob_top_k` must be positive and `top_k <= 0`; SGLang inner engines also require `top_p=1`, while
+  direct vLLM applies its `engine_kwargs.max_logprobs` cap. Agentic centering requires
   `sampling.temperature`, `rollout.config.episode_sampling.temperature`, and
   `algorithm.sampling_temperature` to equal `1.0`; unset values default to `1.0`.
   Qwen3.5 examples: [dense](../../examples/ar/qwen3_5_grpo_score_centering_9b_base_dapo_sglang.yaml) and
