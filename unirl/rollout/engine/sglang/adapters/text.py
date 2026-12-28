@@ -141,8 +141,6 @@ class TextLMAdapter(ModelAdapter):
     ) -> Dict[str, Any]:
         """The sampling fields every ``/generate`` payload carries."""
         block = dict(sampling.block)
-        if sampling.logprob_top_k > 0 and self.model_family == "qwen3_5_text":
-            require(block.get("temperature") == 1.0, "Qwen3.5 score centering requires temperature=1")
         if self._response_forbidden_token_ids:
             require(
                 sampling.logprob_top_k == 0 or self.model_family == "qwen3_5_text",

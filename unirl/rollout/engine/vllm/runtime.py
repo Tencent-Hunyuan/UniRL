@@ -179,7 +179,13 @@ def engine_process_main(
                             values["max_tokens"] = values.pop("max_new_tokens")
                         top_k = int(payload.get("logprob_top_k") or 0)
                         values["logprobs"] = top_k if top_k > 0 else (0 if payload["return_logprob"] else None)
-                        params.append(SamplingParams(**values))
+                        sampling_params = SamplingParams(**values)
+                        if top_k > 0 and sampling_params.temperature != values["temperature"]:
+                            raise RuntimeError(
+                                "vLLM changed the requested temperature for score centering: "
+                                f"{values['temperature']!r} -> {sampling_params.temperature!r}"
+                            )
+                        params.append(sampling_params)
                     outputs = llm.generate(prompts, params, use_tqdm=False)
                     result = []
                     for payload, req_out in zip(payloads, outputs, strict=True):

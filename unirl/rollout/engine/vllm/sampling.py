@@ -64,10 +64,10 @@ def resolve_sampling(config: Any, sample: Sample) -> ResolvedSampling:
         raise ValueError(
             "sampling.logprob_top_k requires return_logprob=true (score centering needs the sampled-token log-prob too)"
         )
-    if logprob_top_k > int(config.max_logprobs):
+    if logprob_top_k > 0 and config.max_logprobs >= 0 and logprob_top_k > config.max_logprobs:
         raise ValueError(
-            f"sampling.logprob_top_k={logprob_top_k} exceeds VLLMEngineConfig.max_logprobs={config.max_logprobs}; "
-            "raise rollout.config.max_logprobs to capture that many sampler top-k log-probs"
+            f"sampling.logprob_top_k={logprob_top_k} exceeds engine_kwargs.max_logprobs={config.max_logprobs}; "
+            "raise rollout.config.engine_kwargs.max_logprobs to capture that many sampler top-k log-probs"
         )
 
     return ResolvedSampling(

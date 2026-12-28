@@ -153,9 +153,10 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   until its sequence weighting is independently validated. The tail
   term `alpha*E_p[log p]` is omitted from the loss value — it is fully stop-gradient with zero
   gradient, so only the reported loss differs from the reference `losses.py` form, never the update.
-  On direct vLLM, `logprob_top_k` additionally needs `rollout.config.max_logprobs >= logprob_top_k`
-  (vLLM's engine default is 20). Candidate capture requires a positive temperature, `0 < top_p <= 1`, and
-  no sampling top-k or vLLM `ignore_eos`. Forbidden-token bias is rejected except for the two
+  On direct vLLM, `logprob_top_k` additionally needs `rollout.config.engine_kwargs.max_logprobs >= logprob_top_k`
+  (the default is 20; `-1` disables the cap). Candidate capture requires a positive temperature, `0 < top_p <= 1`, and
+  no sampling top-k or vLLM `ignore_eos`. SGLang candidate capture additionally requires `temperature=1` and
+  `top_p=1`; direct vLLM rejects temperatures that vLLM normalizes (below `0.01` in pinned v0.28.0). Forbidden-token bias is rejected except for the two
   Qwen3.5 placeholders with SGLang's `qwen3_5_text` adapter, which matches the replay mask;
   its score-centering path is text-only, requires `temperature=1`, and assumes SGLang applies logit bias before returning
   log-probs (checked against 0.5.19). GRPO centering requires
