@@ -47,24 +47,12 @@ summary.json); ``--report`` renders every summary under ``--out`` as markdown.
 
 def _parse_sim_even_batches(value: str) -> tuple[int, int]:
     try:
-        parts = value.lower().split("x")
-        if len(parts) != 2:
-            raise ValueError
-        world, batch_size = (int(part) for part in parts)
-    except (TypeError, ValueError) as exc:
+        world, batch_size = map(int, value.lower().split("x"))
+    except ValueError as exc:
         raise argparse.ArgumentTypeError("expected WxB with positive integers, for example 32x32") from exc
     if world <= 0 or batch_size <= 0:
         raise argparse.ArgumentTypeError("W and B must both be positive integers")
     return world, batch_size
-
-
-def _sim_even_order(num_items: int, world: int, batch_size: int) -> List[int]:
-    """Indices after repeating the dataset prefix to fill complete W×B waves."""
-    if num_items <= 0:
-        return []
-    wave_size = world * batch_size
-    target_size = ((num_items + wave_size - 1) // wave_size) * wave_size
-    return list(range(num_items)) + [index % num_items for index in range(target_size - num_items)]
 
 
 def _sim_even_metrics(
@@ -74,7 +62,12 @@ def _sim_even_metrics(
     world: int,
     batch_size: int,
 ) -> Dict[str, float]:
-    order = _sim_even_order(len(rows), world, batch_size)
+    """Metrics after repeating the dataset prefix to fill complete W×B waves."""
+    if not rows:
+        return {}
+    wave_size = world * batch_size
+    target_size = ((len(rows) + wave_size - 1) // wave_size) * wave_size
+    order = list(range(len(rows))) + [index % len(rows) for index in range(target_size - len(rows))]
     metrics: Dict[str, float] = {}
     for key in keys:
         values = [rows[index][key] for index in order if isinstance(rows[index], dict) and key in rows[index]]
