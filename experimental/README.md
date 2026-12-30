@@ -35,9 +35,9 @@ graduates into core instead of being borrowed sideways.
 
 ## Rules (lint-enforced where possible)
 
-1. **Import direction** (`lint/check_experimental_boundaries.py`):
+1. **Import direction** (`lint/check_guards.py` `experimental-boundaries`):
    core never imports `experimental`; packages never import each other.
-2. **Additive-only requirements** (same script): reward and actor share
+2. **Additive-only requirements** (same guard): reward and actor share
    one Python process, so a `requirements.txt` cannot version-"isolate" —
    it may only ADD packages absent from the core stack. Corollary:
    differentiable rewards must run on the locked core stack; a reward
@@ -47,16 +47,17 @@ graduates into core instead of being borrowed sideways.
    `pyproject.toml` only — no version-compat branches; a wrong
    environment fails loudly and the user aligns the environment.
 4. **`_target_` hygiene**: every dotpath in `experimental/**` configs
-   must resolve (`lint/check_recipe_targets.py` scans this tier).
+   must resolve (`lint/check_guards.py` `recipe-targets` scans this tier).
 5. **Owner + verification**: each package README carries its owner and a
    verification table (config × hardware × head × status). Unverified
    drive-by configs are rejected in review.
 6. **Model/engine variation goes through `_target_` polymorphism** —
    an `if model_family == ...` branch in package code is a review reject.
 
-Rules 1, 2, and 4 are script-enforced (`lint/check_experimental_boundaries.py`;
-`lint/check_recipe_targets.py`, which also rejects recipes outside this tier
-targeting `experimental.*` and recipes targeting a sibling package). Rules 3,
+Rules 1, 2, and 4 are script-enforced (`lint/check_guards.py`:
+`experimental-boundaries` and `recipe-targets`, which also rejects recipes
+outside this tier targeting `experimental.*` and recipes targeting a sibling
+package). Rules 3,
 5, and 6 are enforced in review. The boundary hook scans the working tree, so
 uncommitted `private_*` packages are lint-gated locally — their only gate, as
 CI never sees them.

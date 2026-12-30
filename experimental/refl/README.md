@@ -48,7 +48,7 @@ Targets the **locked core stack only** (`transformers>=5.12,<5.13`,
 no version-compat branches: a wrong environment fails loudly; align the environment,
 not the code. Reward and actor share one Python process, so recipe `requirements.txt`
 files may only ADD packages, never re-pin the core stack (enforced by
-`lint/check_experimental_boundaries.py`).
+`lint/check_guards.py` `experimental-boundaries`).
 
 ## Scope & Gotchas
 

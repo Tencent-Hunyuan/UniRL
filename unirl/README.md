@@ -82,8 +82,8 @@ train-backend adapter), not in generic infrastructure. In particular:
   model, dataset, backend, or algorithm stays with that owner.
 
 The already-clean directions are locked by
-[`lint/check_core_dependencies.py`](../lint/check_core_dependencies.py)
-(TYPE_CHECKING-only imports exempt): `types/`, `config/`, `utils/`, `sde/`,
+[`lint/check_guards.py`](../lint/check_guards.py) (`core-dependencies`,
+TYPE_CHECKING-only imports exempt): `types/`, `config/`, `utils/`, `sde/`,
 `data/`, and `models/types/` never import the loop tier or concrete models;
 `models/` never imports algorithms, data, rewards, rollout, or trainers;
 `algorithms/` sees model contracts, never concrete model families; `train/`
@@ -91,8 +91,9 @@ sees model contracts and `algorithms/base`, never concrete algorithms;
 `distributed/` never imports algorithms, data, models, rewards, rollout, the
 train stack, or trainers.
 
-Directions the tree does not yet satisfy are left unlocked rather than hidden
-behind allowlists. The open debt, named so it is not copied as precedent:
+Known cross-layer debt is frozen behind self-shrinking ratchets (no new files
+may copy it, and removing a site requires shrinking the ratchet) or named here
+so it is not copied as precedent:
 `models/` (`hunyuan_image3`, `qwen3_5`, `qwen3_moe`) reaches into
 `train/backend/veomni` (EP fusing / `_compat`), `models/cosmos3` subclasses the
 train-side SFT track builder, `algorithms/` flips `train/lora` adapters,
@@ -100,8 +101,8 @@ train-side SFT track builder, `algorithms/` flips `train/lora` adapters,
 `utils/peft_merge.py` unpacks model internals, `distributed/weight_sync/full/tensor.py`
 sniffs adapter module names, and `rollout/engine/vllm_omni/pipelines/_shared/flow_match_sde_scheduler.py`
 duplicates `sde/` math. Additionally, `reward/`, `rollout/`, and `experimental/`
-boundaries are checked by [`lint/check_core_dependencies.py`](../lint/check_core_dependencies.py)
-and [`lint/check_experimental_boundaries.py`](../lint/check_experimental_boundaries.py).
+boundaries are checked by [`lint/check_guards.py`](../lint/check_guards.py)
+(`core-dependencies` and `experimental-boundaries`).
 That debt is migration work, not a convention to copy.
 
 ## Where new code goes

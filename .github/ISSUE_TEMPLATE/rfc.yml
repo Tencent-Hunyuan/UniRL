@@ -27,7 +27,7 @@ body:
         Specify the contracts, public/config interfaces, exact file ownership (`trainer/`, `rollout/`, `reward/`, `algorithms/`, `train/`, `models/`, `sde/`, `distributed/`, `config/`, `types/`), why any shared abstraction is justified, and `DELETE-WHEN` conditions for temporary workarounds or upstream patches.
       placeholder: |
         - Architecture / contract summary:
-        - Affected packages and dependency direction (`lint/check_core_dependencies.py`):
+        - Affected packages and dependency direction (`lint/check_guards.py`):
         - Shared mechanism vs backend/model-local policy rationale:
         - Alternatives considered:
     validations:
