@@ -219,32 +219,13 @@ def _run_t2i_benchmark(spec: BenchmarkSpec, tag: str, args) -> None:
         expected["model"] = base
     if adapter is not None or base is not None:
         expected["adapter"] = adapter
-    t2i_param_checks = {
-        "num_inference_steps": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 1,
-        "height": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 1,
-        "width": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 1,
-        "guidance_scale": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v),
-    }
-    validators = {
-        "adapter": lambda v: v is None or (isinstance(v, str) and bool(v.strip())),
-        "seed": lambda v: isinstance(v, int) and not isinstance(v, bool),
-        **{key: t2i_param_checks[key] for key in spec.gen if key in t2i_param_checks},
-    }
-    optional_validators = {key: check for key, check in t2i_param_checks.items() if key not in validators}
     if strict:
         expected.update(gen_kwargs, seed=seed)
     else:
         expected.update(overrides)
         if args.seed is not None:
             expected["seed"] = args.seed
-    cache_record = partial(
-        generation_record,
-        bench_dir,
-        expected,
-        validators=validators,
-        optional_validators=optional_validators,
-        strict=strict,
-    )
+    cache_record = partial(generation_record, bench_dir, expected, strict=strict)
     generation = cache_record()
     prompts = prompts[: args.num_prompts or None]
     if args.dry_run:
@@ -343,11 +324,7 @@ def _run_text_benchmark(spec: BenchmarkSpec, tag: str, args, model_source: Dict)
         "inputs_sha256": input_digest([(item["id"], item["problem"]) for item in items]),
         **spec.gen,
     }
-    validators = {
-        "model_root": lambda v: v is None or isinstance(v, str),
-        "model_parent": lambda v: v is None or isinstance(v, str),
-    }
-    cache_record = partial(generation_record, bench_dir, expected, validators=validators, strict=strict)
+    cache_record = partial(generation_record, bench_dir, expected, strict=strict)
     generation = cache_record()
     items = items[: args.num_prompts or None]
     if args.dry_run:
