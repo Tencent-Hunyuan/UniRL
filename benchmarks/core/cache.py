@@ -15,10 +15,6 @@ def input_digest(rows: list) -> str:
     return hashlib.sha256(json.dumps(rows, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
-def _values_equal(left: object, right: object) -> bool:
-    return isinstance(left, bool) == isinstance(right, bool) and left == right
-
-
 def generation_record(
     bench_dir: Path,
     expected: Dict,
@@ -62,12 +58,12 @@ def generation_record(
         not isinstance(saved, dict)
         or not isinstance(saved.get("model"), str)
         or not saved["model"].strip()
-        or not _values_equal(saved.get("version"), 1)
+        or saved.get("version") != 1
     ):
         raise SystemExit(f"{path}: invalid or unsupported generation record")
     keys = expected.keys() | saved.keys() if strict else expected.keys()
     for key in sorted(keys):
-        if key not in expected or key not in saved or not _values_equal(expected[key], saved[key]):
+        if key not in expected or key not in saved or expected[key] != saved[key]:
             raise SystemExit(
                 f"{path}: {key} differs (cached {saved.get(key, '<absent>')!r}, "
                 f"requested {expected.get(key, '<absent>')!r}). Use a new --tag."
