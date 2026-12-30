@@ -45,23 +45,6 @@ summary.json); ``--report`` renders every summary under ``--out`` as markdown.
 """
 
 
-def _positive_int(value: str) -> int:
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError("expected a positive integer")
-    return number
-
-
-def _parse_shard(value: str) -> tuple[int, int]:
-    try:
-        index, count = map(int, value.split("/"))
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError("expected i/n, with 0 <= i < n") from exc
-    if not 0 <= index < count:
-        raise argparse.ArgumentTypeError("expected i/n, with 0 <= i < n")
-    return index, count
-
-
 def _parse_sim_even_batches(value: str) -> tuple[int, int]:
     try:
         parts = value.lower().split("x")
@@ -119,18 +102,16 @@ def _parse_args() -> argparse.Namespace:
         help="reward service base URL (or env REWARD_SERVICE_URL)",
     )
     parser.add_argument(
-        "--num-prompts", type=_positive_int, help="truncate the prompt set (smoke runs; summary is flagged as subset)"
+        "--num-prompts", type=int, help="truncate the prompt set (smoke runs; summary is flagged as subset)"
     )
-    parser.add_argument("--samples-per-prompt", type=_positive_int, help="override the benchmark protocol k")
-    parser.add_argument("--batch-size", type=_positive_int, default=4, help="t2i images per pipeline call")
+    parser.add_argument("--samples-per-prompt", type=int, help="override the benchmark protocol k")
+    parser.add_argument("--batch-size", type=int, default=4, help="t2i images per pipeline call")
     parser.add_argument("--seed", type=int, help="t2i base seed (default: 42)")
-    parser.add_argument("--steps", type=_positive_int, help="t2i: num_inference_steps (default: pipeline default)")
+    parser.add_argument("--steps", type=int, help="t2i: num_inference_steps (default: pipeline default)")
     parser.add_argument("--guidance", type=float, help="t2i: guidance_scale (default: pipeline default)")
-    parser.add_argument("--height", type=_positive_int, help="t2i: image height (default: pipeline default)")
-    parser.add_argument("--width", type=_positive_int, help="t2i: image width (default: pipeline default)")
-    parser.add_argument(
-        "--shard", type=_parse_shard, default="0/1", help="t2i generate: 'i/n' to split work across n processes"
-    )
+    parser.add_argument("--height", type=int, help="t2i: image height (default: pipeline default)")
+    parser.add_argument("--width", type=int, help="t2i: image width (default: pipeline default)")
+    parser.add_argument("--shard", default="0/1", help="t2i generate: 'i/n' to split work across n processes")
     parser.add_argument(
         "--sim-even-batches",
         metavar="WxB",
@@ -149,7 +130,7 @@ def _parse_args() -> argparse.Namespace:
         default="Qwen/Qwen3-VL-8B-Instruct",
         help="local geneval2 scorer model id/path (used with --local-geneval2)",
     )
-    parser.add_argument("--concurrency", type=_positive_int, default=8, help="text: concurrent requests to --endpoint")
+    parser.add_argument("--concurrency", type=int, default=8, help="text: concurrent requests to --endpoint")
     parser.add_argument("--dry-run", action="store_true", help="print the plan, touch nothing")
     return parser.parse_args()
 
@@ -228,8 +209,9 @@ def _run_t2i_benchmark(spec: BenchmarkSpec, tag: str, args) -> None:
     cache_record = partial(generation_record, bench_dir, expected, strict=strict)
     generation = cache_record()
     prompts = prompts[: args.num_prompts or None]
+    shard = tuple(int(x) for x in args.shard.split("/"))
     if args.dry_run:
-        missing = len(t2i_jobs(prompts, images_dir, k, args.shard))
+        missing = len(t2i_jobs(prompts, images_dir, k, shard))
         print(
             f"[plan] {spec.name}: {len(prompts)} prompts × {k} → {missing} images to generate; rewards={list(spec.rewards) or 'external'}"
         )
@@ -245,7 +227,7 @@ def _run_t2i_benchmark(spec: BenchmarkSpec, tag: str, args) -> None:
             seed=seed,
             gen_kwargs=gen_kwargs,
             publish_generation=partial(cache_record, publish=True),
-            shard=args.shard,
+            shard=shard,
             linspace_sigmas=spec.t2i_linspace_sigmas,
             prompt_seed=spec.t2i_prompt_seed,
         )
