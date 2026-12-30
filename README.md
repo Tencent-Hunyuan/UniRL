@@ -6,6 +6,7 @@
 
 **U**(you)·**ni**(need)·**RL** for unified multimodal intelligence
 
+[![arXiv](https://img.shields.io/badge/arXiv-2612.35213-b31b1b?logo=arxiv&logoColor=white)](https://arxiv.org/abs/2612.35213)
 [![Python](https://img.shields.io/badge/python-3.12%2B-blue)](pyproject.toml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 [![Documentation](https://img.shields.io/badge/docs-unirl--project.github.io-blue)](https://unirl-project.github.io/unirl/)
@@ -20,6 +21,7 @@
 
 ## News 🚀
 
+- **[2026-12]** **UniRL paper** released — *"UniRL: A Unified Framework for Generative Reinforcement Learning"* ([arXiv](https://arxiv.org/abs/2612.35213), [PDF](https://arxiv.org/pdf/2612.35213)).
 - **[2026-10]** **UniRL v0.2.0** released — 12 new model packages, SFT / agentic / async training modes, and SGLang 0.5.19 + vLLM-Omni 0.28 rollout stacks ([release notes](https://github.com/Tencent-Hunyuan/UniRL/releases/tag/v0.2.0)).
 - **[2026-06]** **DRPO** released — *"Rethinking the Divergence Regularization in LLM RL"* ([arXiv](https://arxiv.org/abs/2606.09821)).
 - **[2026-06]** **Flow-DPPO** released — *"FlowDPPO: Divergence Proximal Policy Optimization for Flow Matching Models"* ([arXiv](https://arxiv.org/abs/2606.11025)).
@@ -198,12 +200,11 @@ ecosystem. We especially thank
 If you find UniRL helpful, please cite:
 
 ```bibtex
-@misc{unirl_github,
-  title        = {{UniRL: A Reinforcement Learning Framework for Unified Multimodal Models}},
-  author       = {Haonan Wang and Linyu Wu and Qian Qiu and Lewei Jin and Bowen Ping and Jianghai Chen and Yiheng Du and Guangxin He and Yu Shi and Yongguang Lin and Zhuoxin Zhou and Zhanchao Zhou and Keming Wu and Rizhen Hu and Xuefei Ning and Lvfang Tao and Feiyu Hu and Xiangyan Liu and Siqi Kou and Jiarui Yao and Xiangxin Zhou and Liefeng Bo and Wenxi Zhu and Tianyu Pang},
-  year         = {2026},
-  howpublished = {\url{https://github.com/Tencent-Hunyuan/UniRL}},
-  urldate      = {2026-06-05}
+@article{unirl2026,
+  title={{UniRL: A Unified Framework for Generative Reinforcement Learning}},
+  author={{UniRL Team} and Haonan Wang and Linyu Wu and Jianghai Chen and Lewei Jin and Zhuoxin Zhou and Bowen Ping and Keming Wu and Yiheng Du and Zuhao Ding and Shengzhi Chen and Guangxin He and Rizhen Hu and Zhanchao Zhou and Xiangxin Zhou and Ruilin Gao and Xuefei Ning and Yongguang Lin and Jianwei Wen and Haitao Wu and Jiarui Yao and Tianyu Pang},
+  journal={arXiv preprint arXiv:2612.35213},
+  year={2026}
 }
 ```
 
