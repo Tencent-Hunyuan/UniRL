@@ -119,9 +119,9 @@ def _parse_args() -> argparse.Namespace:
         help="reward service base URL (or env REWARD_SERVICE_URL)",
     )
     parser.add_argument(
-        "--num-prompts", type=int, help="truncate the prompt set (smoke runs; summary is flagged as subset)"
+        "--num-prompts", type=_positive_int, help="truncate the prompt set (smoke runs; summary is flagged as subset)"
     )
-    parser.add_argument("--samples-per-prompt", type=int, help="override the benchmark protocol k")
+    parser.add_argument("--samples-per-prompt", type=_positive_int, help="override the benchmark protocol k")
     parser.add_argument("--batch-size", type=_positive_int, default=4, help="t2i images per pipeline call")
     parser.add_argument("--seed", type=int, help="t2i base seed (default: 42)")
     parser.add_argument("--steps", type=_positive_int, help="t2i: num_inference_steps (default: pipeline default)")
@@ -196,29 +196,55 @@ def _run_t2i_benchmark(spec: BenchmarkSpec, tag: str, args) -> None:
     bench_dir = _bench_dir(Path(args.out), tag, spec)
     images_dir = bench_dir / "images"
     score_only = args.stage == "score"
-    if not score_only and not args.dry_run and not args.ckpt:
+    strict = not (score_only or args.dry_run)
+    if strict and not args.ckpt:
         raise SystemExit(f"{spec.name}: --ckpt is required to generate images")
     overrides = {T2I_KWARGS[key]: value for key, value in vars(args).items() if key in T2I_KWARGS and value is not None}
     gen_kwargs = {**spec.gen, **overrides}
     if args.guidance is not None and not math.isfinite(args.guidance):
         raise SystemExit("--guidance must be finite")
-    if not score_only and spec.t2i_linspace_sigmas and gen_kwargs.get("num_inference_steps", 0) <= 0:
+    if not score_only and spec.t2i_linspace_sigmas and (gen_kwargs.get("num_inference_steps") or 0) <= 0:
         raise SystemExit(f"{spec.name}: linspace_sigmas requires positive num_inference_steps")
     seed = 42 if args.seed is None else args.seed
-    expected = {"benchmark": spec.name, "inputs_sha256": input_digest(prompts)}
-    if args.ckpt:
-        expected["model"] = checkpoints.source_id(args.ckpt)
-    if args.lora or not score_only:
-        expected["adapter"] = str(Path(args.lora).resolve()) if args.lora else None
-    if score_only:
+    base = checkpoints.source_id(args.ckpt) if args.ckpt else None
+    adapter = str(Path(args.lora).resolve()) if args.lora else None
+    expected = {
+        "benchmark": spec.name,
+        "inputs_sha256": input_digest(prompts),
+        **{key: val for key, val in spec.gen.items() if key not in T2I_KWARGS.values()},
+        "prompt_seed": spec.t2i_prompt_seed,
+        "linspace_sigmas": spec.t2i_linspace_sigmas,
+    }
+    if base is not None:
+        expected["model"] = base
+    if adapter is not None or base is not None:
+        expected["adapter"] = adapter
+    t2i_param_checks = {
+        "num_inference_steps": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 1,
+        "height": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 1,
+        "width": lambda v: isinstance(v, int) and not isinstance(v, bool) and v >= 1,
+        "guidance_scale": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v),
+    }
+    validators = {
+        "adapter": lambda v: v is None or (isinstance(v, str) and bool(v.strip())),
+        "seed": lambda v: isinstance(v, int) and not isinstance(v, bool),
+        **{key: t2i_param_checks[key] for key in spec.gen if key in t2i_param_checks},
+    }
+    optional_validators = {key: check for key, check in t2i_param_checks.items() if key not in validators}
+    if strict:
+        expected.update(gen_kwargs, seed=seed)
+    else:
         expected.update(overrides)
         if args.seed is not None:
             expected["seed"] = args.seed
-    else:
-        expected.update(
-            gen_kwargs, seed=seed, prompt_seed=spec.t2i_prompt_seed, linspace_sigmas=spec.t2i_linspace_sigmas
-        )
-    cache_record = partial(generation_record, bench_dir, expected, score_only=score_only)
+    cache_record = partial(
+        generation_record,
+        bench_dir,
+        expected,
+        validators=validators,
+        optional_validators=optional_validators,
+        strict=strict,
+    )
     generation = cache_record()
     prompts = prompts[: args.num_prompts or None]
     if args.dry_run:
@@ -228,7 +254,7 @@ def _run_t2i_benchmark(spec: BenchmarkSpec, tag: str, args) -> None:
         )
         return
     if args.stage in ("all", "generate"):
-        resolved = checkpoints.resolve(args.ckpt, args.lora, Path(args.out))
+        resolved = checkpoints.resolve(base, adapter, Path(args.out))
         run_t2i(
             prompts,
             images_dir,
@@ -306,18 +332,22 @@ def _run_text_benchmark(spec: BenchmarkSpec, tag: str, args, model_source: Dict)
     bench_dir = _bench_dir(Path(args.out), tag, spec)
     completions_file = bench_dir / "completions.jsonl"
     score_only = args.stage == "score"
-    if not score_only and not args.dry_run and not args.endpoint:
+    strict = not (score_only or args.dry_run)
+    if strict and not args.endpoint:
         raise SystemExit(f"{spec.name}: --endpoint is required to generate completions")
-    suffix = spec.gen.get("prompt_suffix", "")
+    suffix = spec.gen["prompt_suffix"]
+    params = {key: val for key, val in spec.gen.items() if key != "prompt_suffix"}
     expected = {
         **model_source,
         "benchmark": spec.name,
         "inputs_sha256": input_digest([(item["id"], item["problem"]) for item in items]),
+        **spec.gen,
     }
-    params = {k: spec.gen.get(k, v) for k, v in (("temperature", 0.6), ("top_p", 0.95), ("max_tokens", 16384))}
-    if not score_only:
-        expected.update(params, prompt_suffix=suffix)
-    cache_record = partial(generation_record, bench_dir, expected, score_only=score_only)
+    validators = {
+        "model_root": lambda v: v is None or isinstance(v, str),
+        "model_parent": lambda v: v is None or isinstance(v, str),
+    }
+    cache_record = partial(generation_record, bench_dir, expected, validators=validators, strict=strict)
     generation = cache_record()
     items = items[: args.num_prompts or None]
     if args.dry_run:

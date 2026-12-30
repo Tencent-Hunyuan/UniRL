@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 import sys
@@ -18,7 +17,6 @@ from .cache import input_digest
 class ResolvedCkpt:
     base: str  # HF repo id or local path, loadable by from_pretrained
     adapter: Optional[str]  # PEFT adapter dir (adapter_config.json), or None
-    tag: str  # results directory name
 
 
 def _slug(name: str) -> str:
@@ -35,33 +33,20 @@ def source_id(ckpt: str) -> str:
     return str(Path(ckpt).resolve()) if Path(ckpt).exists() else ckpt
 
 
-def resolve(ckpt: str, lora: Optional[str], work_dir: Path) -> ResolvedCkpt:
-    """``ckpt`` is the base model (HF id or local path)."""
-    tag = make_tag(ckpt, lora)
-    if not lora:
-        return ResolvedCkpt(base=ckpt, adapter=None, tag=tag)
-    if (Path(lora) / "adapter_config.json").is_file():
-        return ResolvedCkpt(base=ckpt, adapter=lora, tag=tag)
-    from filelock import FileLock  # Installed with the torch stack used by export_adapter.
+def resolve(base: str, adapter: Optional[str], work_dir: Path) -> ResolvedCkpt:
+    """Resolve canonical ``base`` and ``adapter`` identities into loadable paths."""
+    if not adapter:
+        return ResolvedCkpt(base=base, adapter=None)
+    if (Path(adapter) / "adapter_config.json").is_file():
+        return ResolvedCkpt(base=base, adapter=adapter)
+    from filelock import FileLock
 
-    base = source_id(ckpt)
-    source = str(Path(lora).resolve())
-    legacy = work_dir / tag / "adapter"
-    if (legacy / "adapter_model.safetensors").is_file():
-        try:
-            recorded = (legacy / ".source").read_text().strip()
-            config = json.loads((legacy / "adapter_config.json").read_text())
-        except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError):
-            pass  # An incomplete legacy export can be rebuilt from the raw checkpoint.
-        else:
-            if recorded == source and isinstance(config, dict) and config.get("base_model_name_or_path") == base:
-                return ResolvedCkpt(base=ckpt, adapter=str(legacy), tag=tag)
     cache_dir = work_dir / ".adapters"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    exported = cache_dir / input_digest([base, source])
+    exported = cache_dir / input_digest([base, adapter])
     with FileLock(exported.with_suffix(".lock")):
         if not exported.is_dir():
-            print(f"[ckpt] exporting UniRL checkpoint {lora} -> {exported}")
+            print(f"[ckpt] exporting UniRL checkpoint {adapter} -> {exported}")
             with TemporaryDirectory(dir=cache_dir) as tmp:
                 stage = Path(tmp) / "adapter"
                 subprocess.run(
@@ -70,7 +55,7 @@ def resolve(ckpt: str, lora: Optional[str], work_dir: Path) -> ResolvedCkpt:
                         "-m",
                         "unirl.tools.export_adapter",
                         "--checkpoint",
-                        lora,
+                        adapter,
                         "--base",
                         base,
                         "--output",
@@ -78,6 +63,5 @@ def resolve(ckpt: str, lora: Optional[str], work_dir: Path) -> ResolvedCkpt:
                     ],
                     check=True,
                 )
-                (stage / ".source").write_text(source + "\n", encoding="utf-8")
                 stage.rename(exported)
-    return ResolvedCkpt(base=ckpt, adapter=str(exported), tag=tag)
+    return ResolvedCkpt(base=base, adapter=str(exported))

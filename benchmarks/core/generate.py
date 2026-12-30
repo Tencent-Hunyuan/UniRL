@@ -6,7 +6,7 @@ import json
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Callable, Dict, List, Tuple
@@ -29,7 +29,7 @@ def image_path(images_dir: Path, prompt_idx: int, sample_idx: int) -> Path:
 
 
 def t2i_jobs(
-    prompts: List[str], images_dir: Path, samples_per_prompt: int, shard: Tuple[int, int] = (0, 1)
+    prompts: List[str], images_dir: Path, samples_per_prompt: int, shard: Tuple[int, int]
 ) -> List[Tuple[int, int]]:
     """Missing (prompt, sample) jobs for this shard."""
     grid = [(p, s) for p in range(len(prompts)) for s in range(samples_per_prompt)]
@@ -63,7 +63,7 @@ def run_t2i(
     seed: int,
     gen_kwargs: Dict,
     publish_generation: Callable[[], object],
-    shard: Tuple[int, int] = (0, 1),
+    shard: Tuple[int, int],
     linspace_sigmas: bool = False,
     prompt_seed: bool = False,
 ) -> None:
@@ -154,15 +154,20 @@ def run_text(
 
     url = f"{endpoint.rstrip('/')}/v1/chat/completions"
     lock = threading.Lock()
+    abort = threading.Event()
     progress = {"done": 0}
     out = None
 
     def one(job: Tuple[Dict, int]) -> None:
         nonlocal out
+        if abort.is_set():
+            return
         item, s = job
         payload = dict(request_params, messages=[{"role": "user", "content": item["problem"] + prompt_suffix}])
         last_exc = None
         for attempt in range(3):
+            if abort.is_set():
+                return
             try:
                 resp = session.post(url, json=payload, timeout=3600)
                 resp.raise_for_status()
@@ -170,13 +175,20 @@ def run_text(
                 break
             except Exception as exc:  # noqa: BLE001 — retry any transport/server hiccup
                 last_exc = exc
-                time.sleep(5 * (attempt + 1))
+                if abort.wait(5 * (attempt + 1)):
+                    return
         else:
             print(f"[text] FAILED {item['id']}#{s}: {last_exc}", flush=True)
             return
         with lock:
+            if abort.is_set():
+                return
             if out is None:
-                publish_generation()
+                try:
+                    publish_generation()
+                except BaseException:
+                    abort.set()
+                    raise
                 out = files.enter_context(out_file.open("a"))
             out.write(json.dumps({"id": item["id"], "sample": s, "response": text}) + "\n")
             out.flush()
@@ -185,5 +197,13 @@ def run_text(
                 print(f"[text] {progress['done']}/{len(jobs)}", flush=True)
 
     with _session() as session, ExitStack() as files, ThreadPoolExecutor(max_workers=concurrency) as pool:
-        list(pool.map(one, jobs))
+        futures = [pool.submit(one, job) for job in jobs]
+        try:
+            for fut in as_completed(futures):
+                fut.result()
+        except BaseException:
+            abort.set()
+            for fut in futures:
+                fut.cancel()
+            raise
     print(f"[text] {progress['done']}/{len(jobs)} completions written to {out_file}")

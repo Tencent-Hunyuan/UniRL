@@ -66,8 +66,7 @@ see [`video/vbench/`](video/vbench/README.md). Framework speed comparisons live 
   Shards and tags using that pair share the export.
 - Resume the same run with a larger `--num-prompts` or `--samples-per-prompt`, or change the
   image shard count. The first successful generation publishes the record before writing its
-  output. Image shards sharing a new directory publish one record atomically
-  using a same-filesystem hard link.
+  output. Image shards sharing a new directory publish one record atomically.
 - To rescore on another machine, pass `--stage score --tag <original-tag>` with the copied files.
   Legacy results without a generation record can still be scored. Their summary and report mark
   the source as unverified. Start a new tag to generate more samples from that checkpoint.

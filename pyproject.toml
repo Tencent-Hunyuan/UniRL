@@ -37,6 +37,7 @@ dependencies = [
   "safetensors>=0.4",
   "Pillow>=10",
   "requests>=2.31",
+  "filelock>=3.12",
   "psutil>=5.9",
   "tensordict>=0.5",
 ]
