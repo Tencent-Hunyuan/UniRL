@@ -424,6 +424,26 @@ optimizer update uses the counter from `trainer_state.json` plus one (the
 counter starts at zero if the file is missing). If the directory already has
 events from beyond the checkpoint, choose a fresh directory for the replay.
 
+### Prometheus metrics
+
+Install the `prometheus` extra and add `++logging.prometheus_port=9464` to a
+training command. Scrape `http://127.0.0.1:9464/metrics` on the rank-0 driver.
+Use port `0` to let the OS choose a port and read the bound address from the
+driver's INFO log. Without `logging.prometheus_port`, the exporter stays off.
+
+The endpoint has no authentication. Keep the loopback default or set
+`++logging.prometheus_addr` to an interface reachable only by trusted clients.
+The exporter can run alongside W&B and TensorBoard. If the requested exporter
+cannot start, the driver closes the other loggers and raises the startup error.
+
+Query gauges such as `unirl_train_loss`, `unirl_perf_step_time_s`, or
+`unirl_rollout_async_admitted_prompts_delta`. Names start with `unirl_` and
+use underscores for punctuation. The `key` label preserves the original name,
+including when two keys normalize to the same name. The `axis` label identifies
+the corresponding step gauge, e.g. `train/step` for `unirl_train_step`. Each
+axis exposes its latest step, including values from separate calls at that step.
+Prometheus records history at scrape time and can miss intermediate steps.
+
 ### Export to Hugging Face format
 
 The checkpoint directory is a raw training artifact (PEFT-injected names and

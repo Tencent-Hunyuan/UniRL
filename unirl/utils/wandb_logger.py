@@ -1,4 +1,4 @@
-"""W&B logging and optional TensorBoard scalars for UniRL training."""
+"""W&B logging and optional TensorBoard and Prometheus scalars for UniRL training."""
 
 import functools
 import logging
@@ -227,7 +227,7 @@ def _wrap_step_logger(trainer: Any) -> None:
 
 
 class UniRLWandBLogger:
-    """WandB logger for unirl training."""
+    """Log training metrics to W&B, TensorBoard, and Prometheus on the driver."""
 
     def __init__(
         self,
@@ -245,8 +245,10 @@ class UniRLWandBLogger:
         run_id: Optional[str] = None,
         optimizer_step: int = 0,
         tensorboard_dir: Optional[str] = None,
+        prometheus_port: Optional[int] = None,
+        prometheus_addr: Optional[str] = None,
     ):
-        """Initialize WandB logger."""
+        """Initialize the requested logging destinations."""
         self.project = project
         self.run_name = run_name
         self.entity = entity
@@ -261,6 +263,7 @@ class UniRLWandBLogger:
         self._optimizer_step = int(optimizer_step)
         self.memory_monitor = None
         self._tensorboard_writer = None
+        self._prometheus = None
 
         self.enabled = enabled and rank == 0
 
@@ -279,6 +282,15 @@ class UniRLWandBLogger:
                 self.finish()
                 raise
 
+        if rank == 0 and prometheus_port is not None:
+            try:
+                from unirl.utils.prometheus_metrics import PrometheusMetrics
+
+                self._prometheus = PrometheusMetrics(prometheus_port, prometheus_addr)
+            except Exception:
+                self.finish()
+                raise
+
     @property
     def initialized(self) -> bool:
         """Whether wandb.init completed successfully."""
@@ -287,7 +299,9 @@ class UniRLWandBLogger:
     @property
     def scalars_enabled(self) -> bool:
         """Whether a scalar destination is active on this rank."""
-        return (self.enabled and self._initialized) or self._tensorboard_writer is not None
+        return (
+            (self.enabled and self._initialized) or self._tensorboard_writer is not None or self._prometheus is not None
+        )
 
     @property
     def optimizer_step(self) -> int:
@@ -409,6 +423,11 @@ class UniRLWandBLogger:
                         self._tensorboard_writer.add_scalar(key, value, global_step=step)
                 except Exception as e:
                     module_logger.warning("Failed to log TensorBoard scalars (%s): %s", step_key, e)
+            if self._prometheus is not None:
+                try:
+                    self._prometheus.update(step_key, step, scalars)
+                except Exception as e:
+                    module_logger.warning("Failed to update Prometheus scalars (%s): %s", step_key, e)
             if self.enabled and self._initialized:
                 scalars[step_key] = int(step)
                 wandb.log(scalars)
@@ -731,7 +750,7 @@ class UniRLWandBLogger:
         )
 
     def finish(self):
-        """Finish W&B and flush and close the optional TensorBoard writer."""
+        """Finish W&B, flush TensorBoard, and stop the Prometheus listener."""
         if self.enabled and self._initialized:
             try:
                 wandb.finish()
@@ -744,6 +763,13 @@ class UniRLWandBLogger:
                 module_logger.warning("Failed to close TensorBoard writer: %s", e)
             finally:
                 self._tensorboard_writer = None
+        if self._prometheus is not None:
+            try:
+                self._prometheus.close()
+            except Exception as e:
+                module_logger.warning("Failed to close Prometheus exporter: %s", e)
+            finally:
+                self._prometheus = None
 
 
 def init_logger(

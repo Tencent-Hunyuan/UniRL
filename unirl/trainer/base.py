@@ -236,6 +236,8 @@ class BaseTrainer:
             run_id=self._resume_state.get("wandb_run_id"),
             optimizer_step=int(self._resume_state.get("optimizer_step") or 0),
             tensorboard_dir=cfg.get("tensorboard_dir"),
+            prometheus_port=cfg.get("prometheus_port"),
+            prometheus_addr=cfg.get("prometheus_addr"),
         )
         if self.wandb_logger.initialized:
             logger.info("WandB initialized: project=%s run=%s", project, cfg.get("run_name"))
