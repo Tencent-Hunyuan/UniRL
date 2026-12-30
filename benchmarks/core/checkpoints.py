@@ -7,14 +7,16 @@ import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional
+
+from .cache import input_digest
 
 
 @dataclass(frozen=True)
 class ResolvedCkpt:
     base: str  # HF repo id or local path, loadable by from_pretrained
     adapter: Optional[str]  # PEFT adapter dir (adapter_config.json), or None
-    tag: str  # results directory name
 
 
 def _slug(name: str) -> str:
@@ -26,38 +28,40 @@ def make_tag(ckpt: str, lora: Optional[str]) -> str:
     return f"{_slug(ckpt)}+{_slug(lora)}" if lora else _slug(ckpt)
 
 
-def resolve(ckpt: str, lora: Optional[str], work_dir: Path) -> ResolvedCkpt:
-    """``ckpt`` is the base model (HF id or local path)."""
-    tag = make_tag(ckpt, lora)
-    if not lora:
-        return ResolvedCkpt(base=ckpt, adapter=None, tag=tag)
-    if (Path(lora) / "adapter_config.json").is_file():
-        return ResolvedCkpt(base=ckpt, adapter=lora, tag=tag)
-    exported = work_dir / tag / "adapter"
-    marker = exported / ".source"
-    source = str(Path(lora).resolve())
-    if (exported / "adapter_config.json").is_file():
-        recorded = marker.read_text().strip() if marker.is_file() else "<unknown>"
-        if recorded != source:
-            raise SystemExit(
-                f"tag {tag!r} already holds an adapter exported from {recorded}, not {source} — "
-                f"pass a distinct --tag (or remove {exported})"
-            )
-    else:
-        print(f"[ckpt] exporting UniRL checkpoint {lora} -> {exported}")
-        subprocess.run(
-            [
-                sys.executable,
-                "-m",
-                "unirl.tools.export_adapter",
-                "--checkpoint",
-                lora,
-                "--base",
-                ckpt,
-                "--output",
-                str(exported),
-            ],
-            check=True,
-        )
-        marker.write_text(source + "\n")
-    return ResolvedCkpt(base=ckpt, adapter=str(exported), tag=tag)
+def source_id(ckpt: str) -> str:
+    """Keep complete Hub identifiers and resolve local checkpoint paths."""
+    return str(Path(ckpt).resolve()) if Path(ckpt).exists() else ckpt
+
+
+def resolve(base: str, adapter: Optional[str], work_dir: Path) -> ResolvedCkpt:
+    """Resolve canonical ``base`` and ``adapter`` identities into loadable paths."""
+    if not adapter:
+        return ResolvedCkpt(base=base, adapter=None)
+    if (Path(adapter) / "adapter_config.json").is_file():
+        return ResolvedCkpt(base=base, adapter=adapter)
+    from filelock import FileLock
+
+    cache_dir = work_dir / ".adapters"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    exported = cache_dir / input_digest([base, adapter])
+    with FileLock(exported.with_suffix(".lock")):
+        if not exported.is_dir():
+            print(f"[ckpt] exporting UniRL checkpoint {adapter} -> {exported}")
+            with TemporaryDirectory(dir=cache_dir) as tmp:
+                stage = Path(tmp) / "adapter"
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "unirl.tools.export_adapter",
+                        "--checkpoint",
+                        adapter,
+                        "--base",
+                        base,
+                        "--output",
+                        str(stage),
+                    ],
+                    check=True,
+                )
+                stage.rename(exported)
+    return ResolvedCkpt(base=base, adapter=str(exported))
