@@ -6,7 +6,7 @@ import logging
 import math
 import os
 from concurrent.futures import Future
-from typing import TYPE_CHECKING, Dict, List, Literal, Optional
+from typing import TYPE_CHECKING, Dict, List, Literal, Optional, Tuple
 
 import torch
 import torch.distributed as dist
@@ -301,6 +301,7 @@ class BaseFSDP2Backend(Remote):
                 model_sd = {k: v for k, v in model_sd.items() if self._frozen_adapters.is_trainable_lora_key(k)}
             with fresh_adamw_state(self.optimizer):
                 optim_sd = get_optimizer_state_dict(self.model, self.optimizer, options=sharded_options)
+            model_sd, optim_sd, _ = self._prepare_dcp_state(model_sd, optim_sd)
             sharded_state: Dict[str, object] = {
                 "model": model_sd,
                 "optim": optim_sd,
@@ -455,21 +456,27 @@ class BaseFSDP2Backend(Remote):
                 model_sd = {k: v for k, v in model_sd.items() if self._frozen_adapters.is_trainable_lora_key(k)}
             with fresh_adamw_state(self.optimizer):
                 optim_sd = get_optimizer_state_dict(self.model, self.optimizer, options=sharded_options)
+            model_sd, optim_sd, dcp_ctx = self._prepare_dcp_state(model_sd, optim_sd)
             sharded_state: Dict[str, object] = {
                 "model": model_sd,
                 "optim": optim_sd,
             }
             dcp.load(sharded_state, checkpoint_id=path)
+            restored_model, restored_optim = self._restore_dcp_state(
+                sharded_state["model"],
+                sharded_state["optim"],
+                dcp_ctx,
+            )
 
             set_model_state_dict(
                 self.model,
-                sharded_state["model"],
+                restored_model,
                 options=StateDictOptions(full_state_dict=False, strict=strict),
             )
             set_optimizer_state_dict(
                 self.model,
                 self.optimizer,
-                optim_state_dict=sharded_state["optim"],
+                optim_state_dict=restored_optim,
                 options=sharded_options,
             )
             if isinstance(self.optimizer, torch.optim.AdamW):
@@ -501,6 +508,24 @@ class BaseFSDP2Backend(Remote):
             self.scheduler.load_state_dict(checkpoint["scheduler_state_dict"])
         self._optimizer_step_count = checkpoint["optimizer_step_count"]
         return checkpoint["step"]
+
+    def _prepare_dcp_state(
+        self,
+        model_sd: StateDict,
+        optim_sd: StateDict,
+    ) -> Tuple[StateDict, StateDict, object]:
+        """Adapt sharded state dicts before DCP save/load; default is a pass-through."""
+        return model_sd, optim_sd, None
+
+    def _restore_dcp_state(
+        self,
+        model_sd: StateDict,
+        optim_sd: StateDict,
+        context: object,
+    ) -> Tuple[StateDict, StateDict]:
+        """Restore backend-native DTensor views after ``dcp.load``; default is a pass-through."""
+        del context
+        return model_sd, optim_sd
 
     def _reject_meta(
         self,

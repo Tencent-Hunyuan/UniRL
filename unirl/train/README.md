@@ -154,12 +154,11 @@ v1 restrictions, all validated fail-fast in `_validate_fsdp_cfg`:
 `fsdp_mode='full'` only (HSDP stays on `FSDPBackend`), `mixed_precision` must
 stay enabled, and `cpu_offload` / `copy_engine_all_gather` / `expandable_segments` are
 unsupported.
-Separately, with `ep_size > 1`, full **DCP** checkpoints are rejected — the
-expert split is not encoded in the DTensor placements. This is checked at save
-and load time, not at startup, so a run with `checkpoint_format: dcp` fails at
-its first checkpoint; keep the default `checkpoint_format: torch` (EP-aware) or
-use LoRA adapter mode. Formats and export live in
-[`trainer/README.md · Checkpointing`](../trainer/README.md#checkpointing).
+With `ep_size > 1`, both `checkpoint_format: torch` (EP-aware rank-0 gather) and
+`checkpoint_format: dcp` (including `checkpoint_async: true` and resharding across
+different `(world_size, ep_size)` topologies) are supported; EP-aware DCP also
+unblocks full checkpoints on meta-init EP bundles such as HI3 80B. Formats and
+export live in [`trainer/README.md · Checkpointing`](../trainer/README.md#checkpointing).
 
 ## Gotchas
 
