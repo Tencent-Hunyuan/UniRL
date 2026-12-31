@@ -35,6 +35,7 @@ def prepare_segment_anchors(
     algorithm.validate_part(part)
     if part.segment is None:
         return
+    algorithm.prepare_anchor(part)
     if algorithm.first_update_self_anchor:
         if len(plan) != 2:
             raise ValueError("ART requires two disjoint update windows.")
