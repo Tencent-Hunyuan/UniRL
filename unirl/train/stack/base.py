@@ -6,9 +6,12 @@ from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import TYPE_CHECKING, List, Mapping, Sequence, Tuple
 
+import torch.nn as nn
+
 from unirl.algorithms.base import AlgorithmStepResult
 from unirl.distributed.group.remote import Remote
 from unirl.distributed.tensor.batch import _move_value
+from unirl.train.backend.veomni.ep.router_replay import patch_moe_router_replay
 from unirl.types.segments import TextSegment
 from unirl.types.segments.latent import LatentSegment
 from unirl.utils.metrics import aggregate_numeric_metrics
@@ -80,6 +83,7 @@ class BaseTrainStack(Remote):
         micro_batch_size: int,
         max_grad_norm: float,
         num_updates_per_batch: int,
+        moe_router_replay: bool = False,
     ) -> None:
         super().__init__()
         owner = type(self).__name__
@@ -88,6 +92,8 @@ class BaseTrainStack(Remote):
                 raise ValueError(f"{owner}.{name} must be an int >= 1; got {value!r}.")
         if isinstance(max_grad_norm, bool) or not isinstance(max_grad_norm, (int, float)) or not max_grad_norm > 0.0:
             raise ValueError(f"{owner}.max_grad_norm must be a number > 0; got {max_grad_norm!r}.")
+        if not isinstance(moe_router_replay, bool):
+            raise TypeError(f"{owner}.moe_router_replay must be a bool; got {moe_router_replay!r}.")
         for algorithm in algorithms:
             required = algorithm.required_num_updates
             if required is not None and num_updates_per_batch != required:
@@ -103,10 +109,27 @@ class BaseTrainStack(Remote):
                         f"frozen across the N optimizer steps, but {type(algorithm).__name__} sets "
                         "supports_multi_update=False. Set num_updates_per_batch=1."
                     )
+        if moe_router_replay:
+            for algorithm in algorithms:
+                if not algorithm.recomputes_anchor:
+                    raise ValueError(
+                        f"{owner}.moe_router_replay=True requires every algorithm to recompute its anchor "
+                        f"(recomputes_anchor=True), but {type(algorithm).__name__} sets recomputes_anchor=False. "
+                        "Set old_logp_source='replay' or disable moe_router_replay."
+                    )
+                if algorithm.first_update_self_anchor:
+                    raise ValueError(
+                        f"{owner}.moe_router_replay=True is incompatible with {type(algorithm).__name__} "
+                        "(first_update_self_anchor=True skips anchor recomputation on update 0)."
+                    )
+            model = getattr(fsdp_backend, "model", None)
+            if isinstance(model, nn.Module):
+                patch_moe_router_replay(model)
         self.fsdp_backend = fsdp_backend
         self.micro_batch_size = micro_batch_size
         self.max_grad_norm = max_grad_norm
         self.num_updates_per_batch = num_updates_per_batch
+        self.moe_router_replay = moe_router_replay
 
     def on_rollout_end(self) -> None:
         """Delegate the rollout boundary to the backend's EMA."""

@@ -15,6 +15,7 @@ from unirl.train.backend.veomni.ep.router_replay import (
     record_moe_routing,
     replay_moe_routing,
     set_active_replay,
+    suspend_moe_routing,
 )
 
 __all__ = [
@@ -30,4 +31,5 @@ __all__ = [
     "register_unsharded_param_hooks",
     "replay_moe_routing",
     "set_active_replay",
+    "suspend_moe_routing",
 ]

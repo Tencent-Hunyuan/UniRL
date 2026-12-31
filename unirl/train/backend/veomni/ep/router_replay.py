@@ -6,7 +6,7 @@ import inspect
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 import torch
 import torch.nn.functional as F
@@ -29,24 +29,41 @@ def _checkpoint_context() -> Literal["none", "forward", "recompute"]:
     return "none"
 
 
-def _upstream():
-    """Return VeOmni's router-replay module, which owns the active controller."""
-    from unirl.train.backend.veomni import _compat
+_LOCAL_ACTIVE_REPLAY: Optional["MoERouterReplayController"] = None
 
-    _compat.ensure_installed()
-    import importlib
 
-    return importlib.import_module("veomni.utils.moe_router_replay")
+def _upstream_or_none() -> Optional[Any]:
+    """Return VeOmni's router-replay module when installed, or ``None`` for standalone FSDP2."""
+    loaded = sys.modules.get("veomni.utils.moe_router_replay")
+    if loaded is not None:
+        return loaded
+    try:
+        from unirl.train.backend.veomni import _compat
+
+        _compat.ensure_installed()
+        import importlib
+
+        return importlib.import_module("veomni.utils.moe_router_replay")
+    except ModuleNotFoundError:
+        return None
 
 
 def get_active_replay() -> Optional["MoERouterReplayController"]:
     """Return the currently active MoE router-replay controller, or ``None``."""
-    return _upstream().get_active_replay()
+    upstream = _upstream_or_none()
+    if upstream is not None:
+        return upstream.get_active_replay()
+    return _LOCAL_ACTIVE_REPLAY
 
 
 def set_active_replay(controller: Optional["MoERouterReplayController"]) -> None:
     """Install or clear the active MoE router-replay controller."""
-    _upstream().set_active_replay(controller)
+    global _LOCAL_ACTIVE_REPLAY
+    upstream = _upstream_or_none()
+    if upstream is not None:
+        upstream.set_active_replay(controller)
+        return
+    _LOCAL_ACTIVE_REPLAY = controller
 
 
 def maybe_replay_indices(
@@ -54,8 +71,13 @@ def maybe_replay_indices(
     routing_scores: torch.Tensor,
     top_indices: torch.Tensor,
 ) -> torch.Tensor:
-    """Forward-time router hook delegating to ``veomni.utils.moe_router_replay``."""
-    return _upstream().maybe_replay_indices(module, routing_scores, top_indices)
+    """Forward-time router hook delegating to ``veomni.utils.moe_router_replay`` or local fallback."""
+    upstream = _upstream_or_none()
+    if upstream is not None:
+        return upstream.maybe_replay_indices(module, routing_scores, top_indices)
+    if _LOCAL_ACTIVE_REPLAY is None:
+        return top_indices
+    return _LOCAL_ACTIVE_REPLAY.on_router_forward(module, routing_scores, top_indices)
 
 
 class MoERouterReplayController:
@@ -146,7 +168,7 @@ class MoERouterReplayController:
             idx = cursor % len(bucket)
             self._cursors[mod_id] = cursor + 1
             self._last_fwd_idx[mod_id] = idx
-            if ckpt_ctx == "forward":
+            if ckpt_ctx == "forward" and torch.is_grad_enabled():
                 pending = self._recompute_stack.setdefault(mod_id, [])
                 if pending:
                     raise RuntimeError(
@@ -228,7 +250,7 @@ def patch_moe_router_replay(model: nn.Module) -> int:
                     scores = F.softmax(router_logits, dtype=torch.float32, dim=-1)
                     replayed = maybe_replay_indices(g, scores, selected_experts)
                     if ctrl.mode == "replay" and replayed is not selected_experts:
-                        routing_weights = scores.gather(1, replayed)
+                        routing_weights = scores.gather(1, replayed.long())
                         if getattr(g, "norm_topk_prob", False):
                             routing_weights = routing_weights / routing_weights.sum(dim=-1, keepdim=True).clamp_min(
                                 1e-20
@@ -269,17 +291,39 @@ def record_moe_routing(
 @contextmanager
 def replay_moe_routing(
     controller_or_state: Union[MoERouterReplayController, Dict[int, List[torch.Tensor]]],
+    *,
+    reset_cursors: bool = True,
 ) -> Iterator[MoERouterReplayController]:
     """Context manager that replays recorded MoE top-k expert indices during forward/backward."""
     if isinstance(controller_or_state, MoERouterReplayController):
         ctrl = controller_or_state
-        ctrl.switch_to_replay()
+        if reset_cursors:
+            ctrl.switch_to_replay()
+        else:
+            ctrl.mode = "replay"
     else:
         ctrl = MoERouterReplayController(mode="replay", recorded=controller_or_state)
     prev = get_active_replay()
     set_active_replay(ctrl)
     try:
         yield ctrl
+    finally:
+        set_active_replay(prev)
+
+
+@contextmanager
+def suspend_moe_routing() -> Iterator[None]:
+    """Temporarily suspend any active MoE router-replay controller (e.g. for base-model reference KL)."""
+    if sys.modules.get("veomni.utils.moe_router_replay") is None and _LOCAL_ACTIVE_REPLAY is None:
+        yield
+        return
+    prev = get_active_replay()
+    if prev is None:
+        yield
+        return
+    set_active_replay(None)
+    try:
+        yield
     finally:
         set_active_replay(prev)
 
@@ -293,4 +337,5 @@ __all__ = [
     "record_moe_routing",
     "replay_moe_routing",
     "set_active_replay",
+    "suspend_moe_routing",
 ]

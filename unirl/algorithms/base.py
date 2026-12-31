@@ -263,9 +263,10 @@ def reference_kl_loss(
             f"{algo}: beta>0 requires stage.replay() to return prev_sample_means, "
             "but got None. Ensure the stage's replay method produces means."
         )
+    from unirl.train.backend.veomni.ep.router_replay import suspend_moe_routing
     from unirl.train.lora import adapters_disabled
 
-    with torch.no_grad(), adapters_disabled(ref_model):
+    with torch.no_grad(), adapters_disabled(ref_model), suspend_moe_routing():
         result = stage.replay(conditions, segment=segment, params=params, step_indices=target_steps)
     if result.prev_sample_means is None:
         raise RuntimeError(

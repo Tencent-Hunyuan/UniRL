@@ -13,6 +13,11 @@ import torch
 from unirl.algorithms.base import AlgorithmStepResult, StageAlgorithm
 from unirl.distributed.group.dispatch import Dispatch, distributed
 from unirl.train.backend.fsdp import FSDPBackend
+from unirl.train.backend.veomni.ep.router_replay import (
+    MoERouterReplayController,
+    record_moe_routing,
+    replay_moe_routing,
+)
 from unirl.train.stack.anchor import first_update_part, prepare_part_for_training, validate_anchor_contract
 from unirl.train.stack.base import BaseTrainStack, TrainStepResult, aggregate_update_results
 from unirl.train.stack.loss_scale import resolve_loss_scales
@@ -57,6 +62,7 @@ class TrainStack(BaseTrainStack):
         shuffle_updates: bool = False,
         shuffle_seed: int = 0,
         first_update_ratio_tol: Optional[float] = None,
+        moe_router_replay: bool = False,
     ) -> None:
         super().__init__(
             fsdp_backend=fsdp_backend,
@@ -64,6 +70,7 @@ class TrainStack(BaseTrainStack):
             micro_batch_size=micro_batch_size,
             max_grad_norm=max_grad_norm,
             num_updates_per_batch=num_updates_per_batch,
+            moe_router_replay=moe_router_replay,
         )
         if first_update_ratio_tol is not None and not (
             math.isfinite(first_update_ratio_tol) and first_update_ratio_tol > 0.0
@@ -275,8 +282,19 @@ class TrainStack(BaseTrainStack):
         with profiler.record("train_track") if profiler is not None else nullcontext():
             if len(arranged) == 1:
                 part, plans, order = arranged[0]
-                part = self._prepare_for_training(part, plans=plans, order=order)
-                result = self._run_updates(part, plans=plans, order=order, training_progress=training_progress)
+                if self.moe_router_replay:
+                    router_ctrl = MoERouterReplayController(mode="record")
+                    with record_moe_routing(router_ctrl):
+                        part = self._prepare_for_training(part, plans=plans, order=order)
+                    with replay_moe_routing(router_ctrl):
+                        result = self._run_updates(part, plans=plans, order=order, training_progress=training_progress)
+                    result = replace(
+                        result,
+                        metrics={**result.metrics, "moe_router_replay_hits": float(router_ctrl.replay_hits)},
+                    )
+                else:
+                    part = self._prepare_for_training(part, plans=plans, order=order)
+                    result = self._run_updates(part, plans=plans, order=order, training_progress=training_progress)
             else:
                 result = self._run_window(arranged, training_progress=training_progress)
         if profiler is not None:
@@ -294,23 +312,43 @@ class TrainStack(BaseTrainStack):
         self.fsdp_backend.zero_grad()
         results: List[TrainStepResult] = []
         prior_backward = False
+        total_replay_hits = 0
         for w, (part, plans, order) in enumerate(arranged):
-            part = self._prepare_for_training(part, plans=plans, order=order)
             (micros,) = plans  # window parts are single-update (validated in train_track)
-            result = self._run_update(
-                part,
-                micros=micros,
-                order=order,
-                training_progress=training_progress,
-                zero_grad=False,
-                do_optimizer_step=(w == m - 1),
-                loss_weight=1.0 / m,
-                prior_backward=prior_backward,
-            )
+            if self.moe_router_replay:
+                router_ctrl = MoERouterReplayController(mode="record")
+                with record_moe_routing(router_ctrl):
+                    part = self._prepare_for_training(part, plans=plans, order=order)
+                with replay_moe_routing(router_ctrl):
+                    result = self._run_update(
+                        part,
+                        micros=micros,
+                        order=order,
+                        training_progress=training_progress,
+                        zero_grad=False,
+                        do_optimizer_step=(w == m - 1),
+                        loss_weight=1.0 / m,
+                        prior_backward=prior_backward,
+                    )
+                total_replay_hits += router_ctrl.replay_hits
+            else:
+                part = self._prepare_for_training(part, plans=plans, order=order)
+                result = self._run_update(
+                    part,
+                    micros=micros,
+                    order=order,
+                    training_progress=training_progress,
+                    zero_grad=False,
+                    do_optimizer_step=(w == m - 1),
+                    loss_weight=1.0 / m,
+                    prior_backward=prior_backward,
+                )
             prior_backward = prior_backward or result.has_backward
             results.append(result)
         # The window is one optimizer step: its grad_norm is the stepping call's.
         window = replace(aggregate_update_results(results), grad_norm=results[-1].grad_norm)
+        if self.moe_router_replay:
+            window = replace(window, metrics={**window.metrics, "moe_router_replay_hits": float(total_replay_hits)})
         return self._guard_first_update_ratio(window)
 
     def _guard_first_update_ratio(self, result: TrainStepResult) -> TrainStepResult:

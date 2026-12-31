@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple, Type
 import torch
 
 from unirl.sde.index_schedule import normalize_timestep_fraction
+from unirl.train.backend.veomni.ep.router_replay import suspend_moe_routing
 from unirl.train.lora import adapters_disabled
 from unirl.types.conditions import Condition
 from unirl.types.segments.latent import LatentSegment
@@ -301,7 +302,7 @@ class DiffusionNFT(StageAlgorithm):
         """Squared-difference penalty pulling the policy toward the LoRA-disabled base model."""
         if self._ref_model is None:
             return None
-        with torch.no_grad(), adapters_disabled(self._ref_model):
+        with torch.no_grad(), adapters_disabled(self._ref_model), suspend_moe_routing():
             ref_pred = self.stage.predict_noise_at_step(
                 conditions,
                 sample=xt,

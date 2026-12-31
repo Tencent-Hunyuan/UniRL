@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import math
 from contextlib import nullcontext
+from dataclasses import replace
 from typing import Dict, List, Mapping, Optional, Tuple
 
 import torch
@@ -12,6 +13,11 @@ import torch
 from unirl.algorithms.base import AlgorithmStepResult, StageAlgorithm
 from unirl.distributed.group.dispatch import Dispatch, distributed
 from unirl.train.backend.fsdp import FSDPBackend
+from unirl.train.backend.veomni.ep.router_replay import (
+    MoERouterReplayController,
+    record_moe_routing,
+    replay_moe_routing,
+)
 from unirl.train.stack import (
     TrainStepResult,
     aggregate_update_results,
@@ -46,6 +52,7 @@ class UnifiedModelTrainStack(BaseTrainStack):
         num_updates_per_batch: int = 1,
         shuffle_updates: bool = False,
         shuffle_seed: int = 0,
+        moe_router_replay: bool = False,
     ) -> None:
         super().__init__(
             fsdp_backend=fsdp_backend,
@@ -53,6 +60,7 @@ class UnifiedModelTrainStack(BaseTrainStack):
             micro_batch_size=micro_batch_size,
             max_grad_norm=max_grad_norm,
             num_updates_per_batch=num_updates_per_batch,
+            moe_router_replay=moe_router_replay,
         )
         if any(algo.first_update_self_anchor for algo in (ar_algorithm, image_algorithm)):
             raise ValueError("UnifiedModelTrainStack does not support ART's prompt-balanced, self-anchored updates.")
@@ -154,15 +162,19 @@ class UnifiedModelTrainStack(BaseTrainStack):
         ar_order: Optional[torch.Tensor],
         image_order: Optional[torch.Tensor],
         training_progress: float,
+        ar_replay: Optional[MoERouterReplayController] = None,
+        image_replay: Optional[MoERouterReplayController] = None,
     ) -> Dict[str, TrainStepResult]:
         """One optimizer step: zero_grad → backward BOTH Parts over their mini-batch"""
         self.fsdp_backend.zero_grad()
-        ar_result, ar_backward = self._backward_part(
-            self.ar_algorithm, ar_part, ar_slices, order=ar_order, training_progress=training_progress
-        )
-        image_result, image_backward = self._backward_part(
-            self.image_algorithm, image_part, image_slices, order=image_order, training_progress=training_progress
-        )
+        with replay_moe_routing(ar_replay, reset_cursors=False) if ar_replay is not None else nullcontext():
+            ar_result, ar_backward = self._backward_part(
+                self.ar_algorithm, ar_part, ar_slices, order=ar_order, training_progress=training_progress
+            )
+        with replay_moe_routing(image_replay, reset_cursors=False) if image_replay is not None else nullcontext():
+            image_result, image_backward = self._backward_part(
+                self.image_algorithm, image_part, image_slices, order=image_order, training_progress=training_progress
+            )
         results: Dict[str, TrainStepResult] = {"ar": ar_result, "image": image_result}
         any_backward = ar_backward or image_backward
 
@@ -216,13 +228,29 @@ class UnifiedModelTrainStack(BaseTrainStack):
         from unirl.utils.profiling import profile_mode
 
         profiler = self._train_step_profiler if profile_mode() == "train" else None
+        ar_ctrl: Optional[MoERouterReplayController] = None
+        image_ctrl: Optional[MoERouterReplayController] = None
         with profiler.record("train_track") if profiler is not None else nullcontext():
-            ar_part = prepare_part_for_training(
-                self.ar_algorithm, ar_part, ar_steps, order=ar_order, model=self.fsdp_backend.model
-            )
-            image_part = prepare_part_for_training(
-                self.image_algorithm, image_part, image_steps, order=image_order, model=self.fsdp_backend.model
-            )
+            if self.moe_router_replay:
+                ar_ctrl = MoERouterReplayController(mode="record")
+                with record_moe_routing(ar_ctrl):
+                    ar_part = prepare_part_for_training(
+                        self.ar_algorithm, ar_part, ar_steps, order=ar_order, model=self.fsdp_backend.model
+                    )
+                ar_ctrl.switch_to_replay()
+                image_ctrl = MoERouterReplayController(mode="record")
+                with record_moe_routing(image_ctrl):
+                    image_part = prepare_part_for_training(
+                        self.image_algorithm, image_part, image_steps, order=image_order, model=self.fsdp_backend.model
+                    )
+                image_ctrl.switch_to_replay()
+            else:
+                ar_part = prepare_part_for_training(
+                    self.ar_algorithm, ar_part, ar_steps, order=ar_order, model=self.fsdp_backend.model
+                )
+                image_part = prepare_part_for_training(
+                    self.image_algorithm, image_part, image_steps, order=image_order, model=self.fsdp_backend.model
+                )
 
             per_update: List[Dict[str, TrainStepResult]] = []
             for u in range(self.num_updates_per_batch):
@@ -235,6 +263,8 @@ class UnifiedModelTrainStack(BaseTrainStack):
                         ar_order=ar_order,
                         image_order=image_order,
                         training_progress=training_progress,
+                        ar_replay=ar_ctrl,
+                        image_replay=image_ctrl,
                     )
                 )
         if profiler is not None:
@@ -243,9 +273,17 @@ class UnifiedModelTrainStack(BaseTrainStack):
         self.on_rollout_end()
 
         results: Dict[str, TrainStepResult] = {}
+        ctrls = {"ar": ar_ctrl, "image": image_ctrl}
         for name in ("ar", "image"):
             updates = [upd[name] for upd in per_update]
-            results[name] = aggregate_update_results(updates, include_per_update=True)
+            aggregated = aggregate_update_results(updates, include_per_update=True)
+            ctrl = ctrls[name]
+            if ctrl is not None:
+                aggregated = replace(
+                    aggregated,
+                    metrics={**aggregated.metrics, "moe_router_replay_hits": float(ctrl.replay_hits)},
+                )
+            results[name] = aggregated
         return results
 
 
