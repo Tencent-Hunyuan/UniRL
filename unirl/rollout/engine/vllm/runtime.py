@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import traceback
 from multiprocessing.connection import Connection
@@ -12,6 +13,29 @@ SUPPORTED_VLLM_VERSION = "0.28.0"
 
 class ProtocolError(RuntimeError):
     pass
+
+
+def center_rows_from_choices(choices: Any, top_k: int) -> tuple[List[int], List[float]]:
+    """Top-``top_k`` ``(ids, logprobs)`` from one vLLM per-token logprob dict; ``-inf`` pads short rows."""
+    items = sorted(choices.items(), key=lambda item: float(item[1].logprob), reverse=True)[:top_k]
+    ids = [int(token_id) for token_id, _ in items]
+    lps = [float(entry.logprob) for _, entry in items]
+    ids.extend([0] * (top_k - len(ids)))
+    lps.extend([float("-inf")] * (top_k - len(lps)))
+    return ids, lps
+
+
+def sampled_logprob(choices: Any, token_id: int) -> float:
+    """Processed log-prob of the sampled token; raises if missing or non-finite."""
+    selected = choices.get(token_id)
+    if selected is None:
+        raise RuntimeError(f"vLLM omitted sampled token {token_id} from processed logprobs")
+    logprob = float(selected.logprob)
+    if not math.isfinite(logprob):
+        raise RuntimeError(
+            f"vLLM sampled token {token_id} has non-finite processed logprob {logprob!r} (outside truncated support)"
+        )
+    return logprob
 
 
 def recv_request(connection: Connection, *, last_request_id: int) -> Dict[str, Any]:
@@ -93,6 +117,7 @@ def engine_process_main(
         engine_kwargs["enable_chunked_prefill"] = config["enable_chunked_prefill"]
         engine_kwargs["moe_backend"] = config["moe_backend"]
         engine_kwargs["logprobs_mode"] = config["logprobs_mode"]
+        engine_kwargs["max_logprobs"] = config["max_logprobs"]
         engine_kwargs["worker_extension_cls"] = "unirl.rollout.engine.vllm.worker_extension.UniRLWeightSyncExtension"
         engine_kwargs["weight_transfer_config"] = WeightTransferConfig(backend="ipc")
         if config["quantization"] is not None:
@@ -152,13 +177,23 @@ def engine_process_main(
                         values = dict(payload["sampling_params"])
                         if "max_new_tokens" in values:
                             values["max_tokens"] = values.pop("max_new_tokens")
-                        values["logprobs"] = 0 if payload["return_logprob"] else None
-                        params.append(SamplingParams(**values))
+                        top_k = int(payload.get("logprob_top_k") or 0)
+                        values["logprobs"] = top_k if top_k > 0 else (0 if payload["return_logprob"] else None)
+                        sampling_params = SamplingParams(**values)
+                        if top_k > 0 and sampling_params.temperature != values["temperature"]:
+                            raise RuntimeError(
+                                "vLLM changed the requested temperature for score centering: "
+                                f"{values['temperature']!r} -> {sampling_params.temperature!r}"
+                            )
+                        params.append(sampling_params)
                     outputs = llm.generate(prompts, params, use_tqdm=False)
                     result = []
-                    for req_out in outputs:
+                    for payload, req_out in zip(payloads, outputs, strict=True):
+                        top_k = int(payload.get("logprob_top_k") or 0)
                         for completion in sorted(req_out.outputs, key=lambda item: item.index):
                             token_ids = [int(token) for token in completion.token_ids]
+                            center_ids: List[List[int]] = []
+                            center_log_probs: List[List[float]] = []
                             if completion.logprobs is None:
                                 logprobs: List[float] = []
                             else:
@@ -169,22 +204,21 @@ def engine_process_main(
                                     )
                                 logprobs = []
                                 for token_id, choices in zip(token_ids, completion.logprobs, strict=True):
-                                    selected = choices.get(token_id)
-                                    if selected is None:
-                                        raise RuntimeError(
-                                            f"vLLM omitted sampled token {token_id} from processed logprobs"
-                                        )
-                                    logprobs.append(float(selected.logprob))
-                            result.append(
-                                {
-                                    "text": completion.text,
-                                    "token_ids": token_ids,
-                                    "logprobs": logprobs,
-                                    "finish_reason": ""
-                                    if completion.finish_reason is None
-                                    else completion.finish_reason,
-                                }
-                            )
+                                    logprobs.append(sampled_logprob(choices, token_id))
+                                    if top_k > 0:
+                                        ids_row, lps_row = center_rows_from_choices(choices, top_k)
+                                        center_ids.append(ids_row)
+                                        center_log_probs.append(lps_row)
+                            entry: Dict[str, Any] = {
+                                "text": completion.text,
+                                "token_ids": token_ids,
+                                "logprobs": logprobs,
+                                "finish_reason": "" if completion.finish_reason is None else completion.finish_reason,
+                            }
+                            if top_k > 0:
+                                entry["center_ids"] = center_ids
+                                entry["center_log_probs"] = center_log_probs
+                            result.append(entry)
                 elif command == "sleep":
                     llm.sleep(level=message["level"])
                     result = None

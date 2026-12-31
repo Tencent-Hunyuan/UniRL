@@ -1,0 +1,15 @@
+# @package _global_
+defaults:
+  - qwen3_grpo_4b_base_dapo_sglang
+  - _self_
+
+logging:
+  run_name: grpo_score_centering_qwen3-4b-base_dapo_sglang
+  tags: [grpo, score-centering, standard, textbook, qwen3, 4b-base, dapo, sglang, v2]
+
+algorithm:
+  score_centering: true
+  score_centering_is: ppo
+
+sampling:
+  logprob_top_k: 128

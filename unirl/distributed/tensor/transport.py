@@ -153,7 +153,7 @@ class TensorTransport(abc.ABC):
         parts: Dict[str, List[torch.Tensor]] = {k: [] for k in metas}
         for k, s, b in zip(owners, flat, bases):
             parts[k].append(b[s.start : s.stop])
-        return {k: cat_rows(parts[k]) for k in metas}
+        return {k: cat_rows(parts[k]) if parts[k] else meta.materialize() for k, meta in metas.items()}
 
     @classmethod
     def localize(cls, shards: list, pool: Any, device_ids: list, worker_ids: list) -> list:

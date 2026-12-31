@@ -305,7 +305,8 @@ use LoRA adapter mode. Formats and export live in
   rollout's first update (where the ratio against `old_logp_source: replay` or a
   weight-synced `old_logp_source: rollout` is 1 up to numerical noise), warns past
   the tolerance, and reports DP rank 0's worst `|ratio - 1|` as
-  `first_update_ratio_dev`. Algorithms that omit `ratio_min` (`DPPO`, `DRPO`,
+  `first_update_ratio_dev`. GRPO with `reinforce: true` or `score_centering: true` is rejected at
+  construction because it does not emit these metrics. Algorithms that omit `ratio_min` (`DPPO`, `DRPO`,
   `CPPO`, `DiffusionNFT`, `SFT`) raise `KeyError` on the first backward micro.
 - **Training hot paths ban Class A host-device syncs.** Never call `.item()`,
   `.cpu()`, `.tolist()`, `.numpy()`, `bool(tensor)`, or CUDA `nonzero()` inside

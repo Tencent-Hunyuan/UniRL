@@ -137,6 +137,7 @@ class VLLMRolloutEngine(BaseRolloutEngine):
                     "enable_prefix_caching": config.enable_prefix_caching,
                     "enable_chunked_prefill": config.enable_chunked_prefill,
                     "logprobs_mode": config.logprobs_mode,
+                    "max_logprobs": config.max_logprobs,
                     "engine_kwargs": dict(config.engine_kwargs),
                 },
                 "visible_devices": visible,
@@ -220,11 +221,16 @@ class VLLMRolloutEngine(BaseRolloutEngine):
             payload["input_ids"] = truncated
             prepared.prompt_token_ids[index] = truncated
         for payload in prepared.wire:
+            top_logprobs_num = payload.pop("top_logprobs_num", None)
+            if top_logprobs_num is not None:
+                payload["logprob_top_k"] = int(top_logprobs_num)
             block = payload["sampling_params"]
             sampling_seed = block.pop("sampling_seed", None)
             if sampling_seed is not None:
                 block["seed"] = sampling_seed
             if self.cfg.ignore_eos:
+                if int(payload.get("logprob_top_k") or 0) > 0:
+                    raise ValueError("score centering does not support ignore_eos: replay does not suppress EOS")
                 block["ignore_eos"] = True
         response = self.request(
             "generate",

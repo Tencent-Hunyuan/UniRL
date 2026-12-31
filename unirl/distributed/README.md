@@ -112,6 +112,8 @@ layout is a `placement(…)` wiring in the trainer (`trainer/diffusion.py`).
 
 ## Gotchas
 
+- **A spanless `TensorRef` with tensor metadata materializes on CPU.** Its shape and dtype survive empty selections, but no destination
+  device can be inferred without a handle; move the empty tensor to the consumer device when needed.
 - **The driver holds proxies, not tensors.** Driver-side arithmetic on a
   `Sample` / `Part` field must `hydrate` first (the trainer does this
   for `rewards`); don't assume a field on the driver is a real tensor.

@@ -16,7 +16,13 @@ from unirl.distributed.group.placement import placement, remote
 from unirl.distributed.group.results import rank_zero_bool
 from unirl.reward.service import score_and_attach
 from unirl.train.stack import TrainStepResult
-from unirl.trainer.base import BaseTrainer, build_sampling_dict, pad_eval_inputs, prepare_input_sample
+from unirl.trainer.base import (
+    BaseTrainer,
+    build_sampling_dict,
+    pad_eval_inputs,
+    prepare_input_sample,
+    validate_score_centering_temperature,
+)
 from unirl.trainer.hydra import parse_hydra_cfg, remote_hydra
 from unirl.trainer.rollout_sleep import must_preserve_rollout_weights
 from unirl.types.sample import Sample
@@ -34,8 +40,9 @@ def ar_preflight(
     backend_cfg: DictConfig,
     rollout_cfg: DictConfig,
     stack_cfg: DictConfig,
+    algorithm_cfg: DictConfig,
 ) -> Set[str]:
-    """Model-blind pre-flight shared by :class:`ARTrainer` and ``AsyncARTrainer``."""
+    """Model-contract pre-flight shared by :class:`ARTrainer` and ``AsyncARTrainer``."""
     target = pipeline_cfg["_target_"]
     parts = target.split(".")
     if target.startswith("unirl.models.") and len(parts) > 3:
@@ -48,6 +55,7 @@ def ar_preflight(
                     backend_cfg=backend_cfg,
                     rollout_cfg=rollout_cfg,
                     stack_cfg=stack_cfg,
+                    algorithm_cfg=algorithm_cfg,
                 )
     allowed: Set[str] = {"text", "image", "video"}
     resolved = get_object(target)
@@ -92,6 +100,7 @@ class ARTrainer(BaseTrainer):
             backend_cfg=backend_cfg,
             rollout_cfg=rollout_cfg,
             stack_cfg=stack_cfg,
+            algorithm_cfg=algorithm_cfg,
         )
         # Teacher-anchored algorithms declare requires_backend / requires_advantages=False
         # (mirrors DiffusionTrainer._build_train_side); validate before building anything so a
@@ -155,6 +164,7 @@ class ARTrainer(BaseTrainer):
         self.data_source = instantiate(data_source_cfg)
 
         self.sampling_params: Dict[str, BaseSamplingParams] = build_sampling_dict(sampling_cfg)
+        validate_score_centering_temperature(algorithm_cfg, self.sampling_params)
 
         self.weight_sync = None
         self._gpu_streaming_sync = False
@@ -516,6 +526,7 @@ class ARTrainer(BaseTrainer):
             self.sampling_params["ar"],
             samples_per_prompt=self.eval_samples_per_prompt,
             temperature=self.eval_temperature,
+            logprob_top_k=0,
         )
         eval_sp = {**self.sampling_params, "ar": eval_ar}
         eval_batches = self.data_source.iter_eval_batches(

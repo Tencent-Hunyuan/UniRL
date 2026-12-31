@@ -19,7 +19,13 @@ from unirl.distributed.group.placement import placement, remote
 from unirl.models.pe.pipeline import PEPipeline
 from unirl.reward.service import score_and_attach
 from unirl.train.stack import TrainStepResult
-from unirl.trainer.base import BaseTrainer, build_sampling_dict, pad_eval_inputs, prepare_input_sample
+from unirl.trainer.base import (
+    BaseTrainer,
+    build_sampling_dict,
+    pad_eval_inputs,
+    prepare_input_sample,
+    validate_score_centering_temperature,
+)
 from unirl.trainer.eval_suites import build_eval_suites
 from unirl.trainer.hydra import parse_hydra_cfg, remote_hydra
 from unirl.types.sample import Sample
@@ -115,6 +121,8 @@ class PETrainer(BaseTrainer):
         self.data_source = instantiate(data_source_cfg)
 
         self.sampling_params: Dict[str, BaseSamplingParams] = build_sampling_dict(sampling_cfg)
+        if not self._freeze_llm:
+            validate_score_centering_temperature(ar_cfg.algorithm, self.sampling_params)
 
         self.diffusion_sync = None
         self.ar_sync = None

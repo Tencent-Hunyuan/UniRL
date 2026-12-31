@@ -27,6 +27,8 @@ class TextSegment(Segment):
     values: Optional[torch.Tensor] = packed_field(default=None)
     returns: Optional[torch.Tensor] = packed_field(default=None)
     token_advantages: Optional[torch.Tensor] = packed_field(default=None)
+    center_ids: Optional[torch.Tensor] = packed_field(default=None)  # [total_tokens, K] sampler top-k token ids
+    center_log_probs: Optional[torch.Tensor] = packed_field(default=None)  # [total_tokens, K] sampler top-k log-probs
 
     def pad_empty_rows(self) -> None:
         """Insert one masked token per empty row for FSDP lockstep; see ``../../train/README.md``."""
@@ -44,10 +46,13 @@ class TextSegment(Segment):
             value = getattr(self, field.name)
             if value is not None:
                 rows = value.split(lengths)
+                fill = float("-inf") if field.name == "center_log_probs" else 0
                 setattr(
                     self,
                     field.name,
-                    torch.cat([row if n else value.new_zeros((1, *value.shape[1:])) for row, n in zip(rows, lengths)]),
+                    torch.cat(
+                        [row if n else value.new_full((1, *value.shape[1:]), fill) for row, n in zip(rows, lengths)]
+                    ),
                 )
         padded_lengths = cu.new_tensor([max(n, 1) for n in lengths])
         self._packed_cu_seqlens = torch.nn.functional.pad(padded_lengths.cumsum(0, dtype=cu.dtype), (1, 0))

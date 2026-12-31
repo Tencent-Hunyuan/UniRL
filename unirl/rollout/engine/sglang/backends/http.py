@@ -184,6 +184,8 @@ class _HTTPRawResult:
     token_ids: List[int]
     logprobs: List[float]
     finish_reason: str
+    center_ids: Optional[List[List[int]]] = None
+    center_log_probs: Optional[List[List[float]]] = None
 
 
 def parse_generate_response(response: Any) -> List[_HTTPRawResult]:
@@ -206,6 +208,30 @@ def parse_generate_response(response: Any) -> List[_HTTPRawResult]:
                 token_logprobs.append(float(item[0]))
                 output_token_ids.append(int(item[1]))
 
+        center_ids: Optional[List[List[int]]] = None
+        center_log_probs: Optional[List[List[float]]] = None
+        top_logprobs = meta.get("output_top_logprobs")
+        if top_logprobs is not None:
+            if len(top_logprobs) != len(output_token_ids):
+                raise RuntimeError(
+                    "sglang returned mismatched token/top-logprob lengths: "
+                    f"{len(output_token_ids)} vs {len(top_logprobs)}"
+                )
+            center_ids = []
+            center_log_probs = []
+            for row in top_logprobs:
+                ids: List[int] = []
+                lps: List[float] = []
+                for entry in row:
+                    if not (isinstance(entry, (list, tuple)) and len(entry) >= 2):
+                        raise RuntimeError(
+                            f"sglang output_top_logprobs entry is not a [logprob, token_id, ...] triple: {entry!r}"
+                        )
+                    lps.append(float(entry[0]))
+                    ids.append(int(entry[1]))
+                center_ids.append(ids)
+                center_log_probs.append(lps)
+
         raw_finish = meta.get("finish_reason", "unknown")
         if isinstance(raw_finish, dict):
             finish_reason = str(raw_finish.get("type", "unknown"))
@@ -220,6 +246,8 @@ def parse_generate_response(response: Any) -> List[_HTTPRawResult]:
                 token_ids=output_token_ids,
                 logprobs=token_logprobs,
                 finish_reason=finish_reason,
+                center_ids=center_ids,
+                center_log_probs=center_log_probs,
             )
         )
 

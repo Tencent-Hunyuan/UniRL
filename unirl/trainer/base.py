@@ -98,6 +98,17 @@ def build_sampling_dict(sampling_cfg: DictConfig) -> Dict[str, BaseSamplingParam
     return {key: instantiate(sub) for key, sub in sampling_cfg.items()}
 
 
+def validate_score_centering_temperature(algorithm_cfg: DictConfig, sampling: Dict[str, BaseSamplingParams]) -> None:
+    """Require score-centering replay and rollout temperatures to match."""
+    if not algorithm_cfg.get("score_centering", False):
+        return
+    temperature = algorithm_cfg.get("sampling_temperature")
+    if temperature is None:
+        temperature = ARSamplingParams.__dataclass_fields__["temperature"].default
+    if float(temperature) != sampling["ar"].temperature:
+        raise ValueError("score centering requires algorithm.sampling_temperature to equal sampling.temperature")
+
+
 def unwrap_replicated_int(value: object, *, name: str) -> int:
     """Normalize a BROADCAST return and verify all worker replicas agree."""
     if isinstance(value, (list, tuple)):

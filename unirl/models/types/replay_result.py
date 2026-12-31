@@ -32,5 +32,9 @@ class ReplayResult:
     """Per-token critic predictions ``V_t``. Packed ``[total_tokens]`` for AR.
     ``None`` when replay did not request a value head."""
 
+    center_log_probs: Optional[torch.Tensor] = None
+    """Train log-probs at ``segment.center_ids``. Packed ``[total_tokens, K]``
+    for AR. ``None`` unless replay was asked for score-centering ids."""
+
 
 __all__ = ["ReplayResult"]

@@ -22,6 +22,7 @@ class ResolvedSampling:
     system_instruction: Optional[str]
     block: Dict[str, Any]
     base_seed: Optional[int] = None
+    logprob_top_k: int = 0
 
 
 def _validated_base_seed(base_seed: int) -> int:
@@ -57,10 +58,23 @@ def resolve_sampling(config: Any, sample: Sample) -> ResolvedSampling:
         if key in control_ar:
             block[key] = control_ar[key]
 
+    logprob_top_k = int(ar.logprob_top_k) if ar is not None else 0
+    return_logprob = bool(control_ar.get("return_logprob", True))
+    if logprob_top_k > 0 and not return_logprob:
+        raise ValueError(
+            "sampling.logprob_top_k requires return_logprob=true (score centering needs the sampled-token log-prob too)"
+        )
+    if logprob_top_k > 0 and config.max_logprobs >= 0 and logprob_top_k > config.max_logprobs:
+        raise ValueError(
+            f"sampling.logprob_top_k={logprob_top_k} exceeds engine_kwargs.max_logprobs={config.max_logprobs}; "
+            "raise rollout.config.engine_kwargs.max_logprobs to capture that many sampler top-k log-probs"
+        )
+
     return ResolvedSampling(
         n=n,
         fanout=fanout,
-        return_logprob=bool(control_ar.get("return_logprob", True)),
+        return_logprob=return_logprob,
+        logprob_top_k=logprob_top_k,
         system_instruction=control_ar.get("system_instruction") or config.system_instruction,
         block=block,
         base_seed=base_seed,

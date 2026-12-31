@@ -1,0 +1,16 @@
+# @package _global_
+defaults:
+  - qwen3_5_grpo_9b_base_dapo_sglang
+  - _self_
+
+rollout:
+  config:
+    model_family: qwen3_5_text
+
+algorithm:
+  score_centering: true
+  score_centering_is: ppo
+  old_logp_source: rollout
+
+sampling:
+  logprob_top_k: 128

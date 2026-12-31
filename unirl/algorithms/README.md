@@ -141,6 +141,44 @@ segment, expand advantages per token), keeping `supports_multi_update = False`.
   Placement manages the replay transformer, not auxiliary encoders/decoders.
   D3 targets synchronous same-family SD3.5-M teachers; Wan2.1 / other-family
   end-to-end validation remains D4 work.
+- **GRPO score centering needs the sampler top-k head end to end** —
+  set the actual generation config's `logprob_top_k > 0` so the engine stores per-token `center_ids`/`center_log_probs`
+  (`[total_tokens, K]`) on the `TextSegment`, and use a stage with `supports_center_replay=True`
+  (`Qwen3ARStage` and text-only `Qwen3_5ARStage`; other AR stages raise at algorithm construction). It also requires
+  `old_logp_source: rollout`: the centering mass is the sampler distribution `q`, so a replay-sourced
+  anchor would mix two different `q` definitions (token weight vs head mass) and silently break the
+  drift cancellation. `score_centering_is: ppo` (GRPO default) reuses `clip_range`/`clip_range_high`
+  as the IS band `[1-clip_range, 1+clip_range_high]` with outside=`drop` and the reference dual-clip
+  `3.0` for negative advantages; `none` is vanilla centering (`w=1`). GSPO has no score-centering option
+  until its sequence weighting is independently validated. The tail
+  term `alpha*E_p[log p]` is omitted from the loss value — it is fully stop-gradient with zero
+  gradient, so only the reported loss differs from the reference `losses.py` form, never the update.
+  On direct vLLM, `logprob_top_k` additionally needs `rollout.config.engine_kwargs.max_logprobs >= logprob_top_k`
+  (the default is 20; `-1` disables the cap). Candidate capture requires a positive temperature, `0 < top_p <= 1`, and
+  no sampling top-k or vLLM `ignore_eos`. SGLang candidate capture additionally requires `temperature=1` and
+  `top_p=1`; direct vLLM rejects temperatures that vLLM normalizes (below `0.01` in pinned v0.28.0). Forbidden-token bias is rejected except for the two
+  Qwen3.5 placeholders with SGLang's `qwen3_5_text` adapter, which matches the replay mask;
+  its score-centering path is text-only, requires `temperature=1`, and assumes SGLang applies logit bias before returning
+  log-probs (checked against 0.5.19). GRPO centering requires
+  `sampling_temperature > 0` equal to the rollout temperature (it defaults to the `ARSamplingParams` default when unset). Only
+  direct vLLM supports `top_p < 1`: its `processed_logprobs` returns the
+  truncated-then-renormalized sampling distribution, and centering keeps the head-plus-trainer-tail
+  approximation (the truncated support is *not* replayed exactly). SGLang plain logprobs and the
+  local `Qwen3ARStep` sampler report pre-truncation probabilities, so `top_p < 1` with
+  `logprob_top_k > 0` is unsupported there and requires `top_p = 1`. Validate the deployed vLLM
+  version (pinned `0.28.0`) before relying on `processed_logprobs` semantics; real training remains
+  unverified. Qwen3.5 score centering is limited to direct SGLang with the `qwen3_5_text` adapter and its exact
+  placeholder mask. `AgenticTrainer` reads per-turn sampling from `rollout.config.episode_sampling`, so that
+  field's `logprob_top_k` must be positive and `top_k <= 0`; SGLang inner engines also require `top_p=1`, while
+  direct vLLM applies its `engine_kwargs.max_logprobs` cap. Agentic centering requires
+  `sampling.temperature`, `rollout.config.episode_sampling.temperature`, and
+  `algorithm.sampling_temperature` to equal `1.0`; unset values default to `1.0`.
+  Qwen3.5 examples: [dense](../../examples/ar/qwen3_5_grpo_score_centering_9b_base_dapo_sglang.yaml) and
+  [MoE](../../examples/ar/qwen3_5_moe_grpo_score_centering_35b_a3b_base_dapo_sglang.yaml).
+- **GRPO REINFORCE is opt-in** — `reinforce: true` uses `-advantage * log_prob` without PPO clipping or
+  importance weights. With `score_centering: true`, set `score_centering_is: none`. The default
+  `reinforce: false` preserves the existing PPO and score-centering paths. Reusing rollout data after
+  policy updates or sampling with a different policy makes the unweighted estimate off-policy.
 - **AR `sampling_temperature` must equal the rollout `sampling.temperature`** —
   `ARStage.replay` rescales logits by it (`log_softmax(logits / T)`) to match SGLang's
   distribution; when unset it silently falls back to the `ARSamplingParams` default,

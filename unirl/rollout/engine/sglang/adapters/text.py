@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any, Dict, List, Optional, Tuple
 
 import torch
@@ -141,6 +142,10 @@ class TextLMAdapter(ModelAdapter):
         """The sampling fields every ``/generate`` payload carries."""
         block = dict(sampling.block)
         if self._response_forbidden_token_ids:
+            require(
+                sampling.logprob_top_k == 0 or self.model_family == "qwen3_5_text",
+                "score centering does not support response_forbidden_tokens: replay does not apply logit bias",
+            )
             logit_bias = dict(block.get("logit_bias") or {})
             for token_id in self._response_forbidden_token_ids:
                 logit_bias[str(token_id)] = -1.0e9
@@ -149,6 +154,8 @@ class TextLMAdapter(ModelAdapter):
             "sampling_params": block,
             "return_logprob": sampling.return_logprob,
         }
+        if sampling.logprob_top_k > 0:
+            payload["top_logprobs_num"] = sampling.logprob_top_k
         if sampling.base_seed is not None:
             require(sample_id is not None, "SGLang per-request seed derivation requires a stable sample_id")
             payload["sampling_params"]["sampling_seed"] = derive_sampling_seed(sampling.base_seed, sample_id)
@@ -197,6 +204,57 @@ class TextLMAdapter(ModelAdapter):
 
     def build_segment(self, sample: Sample, prepared: PreparedInputs, raw: List[RawResult]) -> TextSegment:
         """Pack the per-candidate tokens/logprobs, each row pointing at its own slot."""
+        widths = {int(p.get("top_logprobs_num", p.get("logprob_top_k", 0))) for p in prepared.wire}
+        require(len(widths) <= 1, "center candidate widths must match across requests")
+        width = next(iter(widths), 0)
+        if width > 0:
+            ids_rows, logp_rows = [], []
+            for r in raw:
+                require(len(r.logprobs) == len(r.token_ids), "sampled log-probs must align with token_ids")
+                require(
+                    all(math.isfinite(lp) and lp <= 0.0 for lp in r.logprobs),
+                    "sampled log-probs must be finite and nonpositive",
+                )
+                if self.model_family == "qwen3_5_text":
+                    require(
+                        all(token not in self._response_forbidden_token_ids for token in r.token_ids),
+                        "Qwen3.5 rollout sampled a forbidden placeholder token",
+                    )
+                ids = r.center_ids if r.center_ids is not None else []
+                logps = r.center_log_probs if r.center_log_probs is not None else []
+                require(
+                    len(ids) == len(logps) == len(r.token_ids),
+                    "center candidate rows must align with token_ids",
+                )
+                for id_row, logp_row in zip(ids, logps, strict=True):
+                    require(len(id_row) == len(logp_row) <= width, "invalid center candidate width")
+                    require(
+                        all((math.isfinite(lp) and lp <= 0.0) or lp == float("-inf") for lp in logp_row),
+                        "center candidate log-probs must be finite and nonpositive or -inf padding",
+                    )
+                    require(any(math.isfinite(lp) for lp in logp_row), "center candidate row has no finite log-probs")
+                    if self.model_family == "qwen3_5_text":
+                        require(
+                            all(
+                                token not in self._response_forbidden_token_ids or not math.isfinite(lp)
+                                for token, lp in zip(id_row, logp_row, strict=True)
+                            ),
+                            "Qwen3.5 center candidates contain a finite forbidden-token log-prob",
+                        )
+                ids_rows.append(
+                    torch.tensor([row + [0] * (width - len(row)) for row in ids], dtype=torch.long).reshape(-1, width)
+                )
+                logp_rows.append(
+                    torch.tensor(
+                        [row + [float("-inf")] * (width - len(row)) for row in logps], dtype=torch.float32
+                    ).reshape(-1, width)
+                )
+            return TextSegment.pack(
+                tokens=[torch.tensor(r.token_ids, dtype=torch.long) for r in raw],
+                log_probs=[torch.tensor(r.logprobs, dtype=torch.float32) for r in raw],
+                center_ids=ids_rows,
+                center_log_probs=logp_rows,
+            )
         return TextSegment.pack(
             tokens=[torch.tensor(r.token_ids, dtype=torch.long) for r in raw],
             log_probs=[torch.tensor(r.logprobs, dtype=torch.float32) for r in raw],
@@ -236,4 +294,17 @@ class TextLMAdapter(ModelAdapter):
         return per_sample, prompt_index
 
 
-__all__ = ["TextLMAdapter"]
+@register_adapter("qwen3_5_text")
+class Qwen3_5TextAdapter(TextLMAdapter):
+    """Text adapter with Qwen3.5 placeholder masking."""
+
+    def validate(self) -> None:
+        super().validate()
+        require(
+            set(self.cfg.response_forbidden_tokens or ()) == {"<|image_pad|>", "<|video_pad|>"},
+            "qwen3_5_text requires exactly the image and video placeholder tokens to be forbidden",
+        )
+        require(self.cfg.image_token is None, "qwen3_5_text supports text-only rollouts")
+
+
+__all__ = ["TextLMAdapter", "Qwen3_5TextAdapter"]

@@ -11,6 +11,8 @@ from omegaconf import MISSING
 from unirl.config.require import require
 from unirl.rollout.engine.base import BaseEngineConfig
 
+_DEFAULT_MAX_LOGPROBS = 20
+
 
 @dataclass
 class VLLMEngineConfig(BaseEngineConfig):
@@ -45,6 +47,11 @@ class VLLMEngineConfig(BaseEngineConfig):
     system_instruction: Optional[str] = None
     chat_template_kwargs: Dict[str, Any] = field(default_factory=dict)
     engine_kwargs: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def max_logprobs(self) -> int:
+        """vLLM logprob cap from ``engine_kwargs``, or v0.28.0's default."""
+        return self.engine_kwargs.get("max_logprobs", _DEFAULT_MAX_LOGPROBS)
 
     def make_engine(self, **deps: Any):
         from unirl.rollout.engine.vllm.engine import VLLMRolloutEngine
@@ -82,6 +89,10 @@ class VLLMEngineConfig(BaseEngineConfig):
         require(
             self.logprobs_mode == "processed_logprobs",
             f"vLLM rollout requires logprobs_mode='processed_logprobs'; got {self.logprobs_mode!r}",
+        )
+        require(
+            type(self.max_logprobs) is int and self.max_logprobs >= -1,
+            f"VLLMEngineConfig.engine_kwargs.max_logprobs must be an integer >= -1; got {self.max_logprobs!r}",
         )
         reserved = {
             "distributed_executor_backend",

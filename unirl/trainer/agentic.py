@@ -10,7 +10,7 @@ from typing import Dict, List, Optional, Tuple
 
 import torch
 from hydra.utils import instantiate
-from omegaconf import DictConfig
+from omegaconf import DictConfig, open_dict
 
 from unirl.config.validation import validate_memory_saver_contract
 from unirl.distributed.group.placement import placement, remote
@@ -22,13 +22,14 @@ from unirl.trainer.base import (
     build_sampling_dict,
     prepare_input_sample,
     unwrap_replicated_int,
+    validate_score_centering_temperature,
 )
 from unirl.trainer.hydra import parse_hydra_cfg, remote_hydra
 from unirl.types.advantages import finite_mean_std
 from unirl.types.primitives import Texts
 from unirl.types.sample import Part, Sample, _part_with_field
 from unirl.types.sample_id import child_id
-from unirl.types.sampling import BaseSamplingParams, total_samples_per_prompt
+from unirl.types.sampling import ARSamplingParams, BaseSamplingParams, total_samples_per_prompt
 from unirl.utils.graceful_shutdown import run_with_timeout
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,7 @@ class AgenticTrainer(BaseTrainer):
         self._validate_config(
             cfg=cfg,
             batch_size=batch_size,
+            pipeline_cfg=pipeline_cfg,
             rollout_cfg=rollout_cfg,
             sampling_cfg=sampling_cfg,
             algorithm_cfg=algorithm_cfg,
@@ -99,6 +101,7 @@ class AgenticTrainer(BaseTrainer):
             self.batch_size = batch_size
             self.data_source = instantiate(data_source_cfg)
             self.sampling_params: Dict[str, BaseSamplingParams] = build_sampling_dict(sampling_cfg)
+            validate_score_centering_temperature(algorithm_cfg, self.sampling_params)
             self._group_size = total_samples_per_prompt(self.sampling_params)
             self._stop = list(stop) if stop else ["</tool_call>"]
             self._per_worker_inflight = per_worker_inflight
@@ -139,6 +142,7 @@ class AgenticTrainer(BaseTrainer):
         *,
         cfg: DictConfig,
         batch_size: int,
+        pipeline_cfg: DictConfig,
         rollout_cfg: DictConfig,
         sampling_cfg: DictConfig,
         algorithm_cfg: DictConfig,
@@ -163,6 +167,45 @@ class AgenticTrainer(BaseTrainer):
         episode = rollout_cfg.get("config", {}).get("episode_sampling")
         if episode is None:
             raise ValueError("rollout.config.episode_sampling is required")
+        if algorithm_cfg.get("score_centering", False):
+            if str(pipeline_cfg["_target_"]).startswith("unirl.models.qwen3_5."):
+                raise ValueError("Qwen3.5 score centering requires a direct SGLang rollout, not AgenticTrainer")
+            episode_top_k = episode.get("logprob_top_k", 0)
+            if type(episode_top_k) is not int or episode_top_k <= 0:
+                raise ValueError("agentic score centering requires episode_sampling.logprob_top_k > 0")
+            sample_top_k = episode.get("top_k", ARSamplingParams.__dataclass_fields__["top_k"].default)
+            if type(sample_top_k) is not int or sample_top_k > 0:
+                raise ValueError("agentic score centering requires episode_sampling.top_k <= 0")
+            inner = rollout_cfg.get("config", {}).get("inner")
+            inner_target = "" if inner is None else str(inner.get("_target_", ""))
+            if inner_target.endswith(".SGLangEngineConfig"):
+                top_p = episode.get("top_p", ARSamplingParams.__dataclass_fields__["top_p"].default)
+                if top_p != 1.0:
+                    raise ValueError("agentic score centering with SGLang requires episode_sampling.top_p=1.0")
+            elif inner_target.endswith(".VLLMEngineConfig"):
+                from unirl.rollout.engine.vllm.config import _DEFAULT_MAX_LOGPROBS
+
+                inner_engine_kwargs = inner.get("engine_kwargs", {})
+                max_logprobs = inner_engine_kwargs.get("max_logprobs", _DEFAULT_MAX_LOGPROBS)
+                if type(max_logprobs) is not int or max_logprobs < -1:
+                    raise ValueError("agentic score centering requires engine_kwargs.max_logprobs >= -1")
+                if max_logprobs >= 0 and episode_top_k > max_logprobs:
+                    raise ValueError(
+                        "agentic score centering requires inner.engine_kwargs.max_logprobs >= "
+                        "episode_sampling.logprob_top_k or -1"
+                    )
+            else:
+                raise ValueError("agentic score centering requires a SGLang or direct vLLM inner engine")
+            for config, key in (
+                (sampling_cfg, "temperature"),
+                (episode, "temperature"),
+                (algorithm_cfg, "sampling_temperature"),
+            ):
+                if config.get(key) is None:
+                    with open_dict(config):
+                        config[key] = 1.0
+                if config[key] != 1.0:
+                    raise ValueError("agentic score centering requires temperature=1.0")
         group_size = sampling_cfg.get("samples_per_prompt", 1)
         episode_group_size = episode.get("samples_per_prompt", 1)
         if group_size != episode_group_size:
