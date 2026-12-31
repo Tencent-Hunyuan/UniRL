@@ -24,7 +24,7 @@ from fastapi import FastAPI, HTTPException
 from reward_service.logging_utils import get_logger
 from reward_service.schemas import PROTOCOL_VERSION, RewardIdentity, ScoreRequest, ScoreResponse
 from reward_service.scorers.registry import SCORER_MODULES, get_scorer_cls
-from reward_service.wire import request_to_item
+from reward_service.wire import ImageBudget, add_body_size_limit, request_to_item
 
 logger = get_logger(__name__)
 
@@ -187,6 +187,7 @@ def create_direct_app(
                 await asyncio.to_thread(scorer.close)
 
     app = FastAPI(title=f"Direct Reward Service ({scorer_name})", lifespan=lifespan)
+    add_body_size_limit(app)
 
     @app.get("/health")
     async def health() -> dict:
@@ -271,8 +272,12 @@ def create_direct_app(
                 uncached_indices.append(index)
 
             if uncached_requests:
+                budget = ImageBudget()
                 uncached_items = await asyncio.to_thread(
-                    lambda: [request_to_item(request, allow_video=False) for request in uncached_requests]
+                    lambda: [
+                        request_to_item(request, allow_video=False, budget=budget)
+                        for request in uncached_requests
+                    ]
                 )
                 try:
                     scores = await asyncio.to_thread(app.state.scorer.score, uncached_items)
