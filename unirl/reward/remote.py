@@ -161,6 +161,9 @@ class RemoteRewardBackend(RewardBackend):
 
         self._session = http_requests.Session()
         self._session.trust_env = False
+        token = config.api_token if config.api_token is not None else os.environ.get("UNIRL_REWARD_API_TOKEN")
+        if token and token.strip():
+            self._session.headers["Authorization"] = f"Bearer {token.strip()}"
 
     def compute_rewards(self, request: RewardRequest) -> RewardResponse:
         """Convert a UniRL request, call the remote service, and parse the response."""
@@ -492,6 +495,7 @@ class RemoteRewardSpec(PromptRewardComponentSpec):
     video_fps: int = 8
     input_kind: str = "image"
     raise_on_failure: bool = True
+    api_token: Optional[str] = None
 
     def __post_init__(self) -> None:
         require(

@@ -8,6 +8,7 @@ import uvicorn
 
 from reward_service.config import load_config
 from reward_service.logging_utils import get_logger
+from reward_service.security import API_TOKEN_ENV_VAR, is_loopback_host, resolve_api_token
 from reward_service.server import create_app
 
 logger = get_logger(__name__)
@@ -56,6 +57,12 @@ def main() -> None:
     args = parser.parse_args()
 
     cfg = load_config(args.config)
+    _, has_explicit_token = resolve_api_token(cfg.server.api_token)
+    if not is_loopback_host(cfg.server.host) and not has_explicit_token:
+        raise ValueError(
+            f"Refusing to bind non-loopback host {cfg.server.host!r} without authentication; "
+            f"set server.api_token or {API_TOKEN_ENV_VAR}."
+        )
     app = create_app(cfg)
     logger.info("starting uvicorn on %s:%d", cfg.server.host, cfg.server.port)
     uvicorn.run(

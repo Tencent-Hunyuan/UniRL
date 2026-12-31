@@ -19,7 +19,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 
 from reward_service.logging_utils import get_logger
 from reward_service.schemas import PROTOCOL_VERSION, RewardIdentity, ScoreRequest, ScoreResponse
@@ -186,7 +186,15 @@ def create_direct_app(
             if app.state.lifecycle_state != "stopping":
                 await asyncio.to_thread(scorer.close)
 
-    app = FastAPI(title=f"Direct Reward Service ({scorer_name})", lifespan=lifespan)
+    from reward_service.security import make_auth_dependency, resolve_api_token
+
+    resolved_token, _ = resolve_api_token()
+    app = FastAPI(
+        title=f"Direct Reward Service ({scorer_name})",
+        lifespan=lifespan,
+        dependencies=[Depends(make_auth_dependency(resolved_token))],
+    )
+    app.state.api_token = resolved_token
 
     @app.get("/health")
     async def health() -> dict:
@@ -278,7 +286,7 @@ def create_direct_app(
                     scores = await asyncio.to_thread(app.state.scorer.score, uncached_items)
                 except Exception as exc:
                     logger.exception("direct scorer failed: %s", exc)
-                    error = repr(exc)
+                    error = "scorer execution failed"
                     for index in uncached_indices:
                         errors[index] = {scorer_name: error}
                 else:
@@ -322,7 +330,7 @@ def create_direct_app(
                     app.state.lifecycle_state = "loading"
                     try:
                         await asyncio.to_thread(scorer.onload)
-                    except Exception:
+                    except Exception as exc:
                         if not scorer.supports_offload:
                             app.state.lifecycle_state = "error"
                         else:
@@ -333,7 +341,8 @@ def create_direct_app(
                                 logger.exception("failed to roll back scorer after onload error")
                             else:
                                 app.state.lifecycle_state = "offloaded"
-                        raise
+                        logger.exception("direct scorer onload failed: %s", exc)
+                        raise HTTPException(status_code=500, detail="lifecycle action failed") from None
                     app.state.lifecycle_state = "resident"
             elif action == "offload":
                 if not scorer.supports_offload:
@@ -343,9 +352,10 @@ def create_direct_app(
                     try:
                         await asyncio.to_thread(scorer.drain)
                         await asyncio.to_thread(scorer.offload)
-                    except Exception:
+                    except Exception as exc:
                         app.state.lifecycle_state = "error"
-                        raise
+                        logger.exception("direct scorer offload failed: %s", exc)
+                        raise HTTPException(status_code=500, detail="lifecycle action failed") from None
                     app.state.lifecycle_state = "offloaded"
             elif action == "drain":
                 previous_state = app.state.lifecycle_state
@@ -443,6 +453,14 @@ def main() -> None:
     params = json.loads(args.params_json)
     if not isinstance(params, dict):
         raise TypeError("--params-json must decode to an object")
+    from reward_service.security import API_TOKEN_ENV_VAR, is_loopback_host, resolve_api_token
+
+    _, has_explicit_token = resolve_api_token()
+    if args.fd is None and not is_loopback_host(args.host) and not has_explicit_token:
+        raise ValueError(
+            f"Refusing to bind non-loopback host {args.host!r} without authentication; "
+            f"set {API_TOKEN_ENV_VAR}."
+        )
     app = create_direct_app(
         args.scorer,
         params,

@@ -17,7 +17,7 @@ import asyncio
 from collections import defaultdict
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 
 from reward_service.config import ServiceCfg
 from reward_service.logging_utils import get_logger
@@ -98,7 +98,21 @@ def create_app(cfg: ServiceCfg) -> FastAPI:
             finally:
                 app.state.pool.shutdown()
 
-    app = FastAPI(title="Reward Service", lifespan=lifespan)
+    from reward_service.security import (
+        make_auth_dependency,
+        resolve_allowed_video_dirs,
+        resolve_api_token,
+    )
+
+    resolved_token, _ = resolve_api_token(cfg.server.api_token)
+    allowed_video_dirs = resolve_allowed_video_dirs(cfg.server.allowed_video_dirs)
+    app = FastAPI(
+        title="Reward Service",
+        lifespan=lifespan,
+        dependencies=[Depends(make_auth_dependency(resolved_token))],
+    )
+    app.state.api_token = resolved_token
+    app.state.allowed_video_dirs = allowed_video_dirs
 
     @app.get("/health")
     async def health() -> dict:
@@ -132,7 +146,9 @@ def create_app(cfg: ServiceCfg) -> FastAPI:
         if not body.requests:
             return ScoreResponse(results=[], errors=[])
 
-        items = await asyncio.to_thread(lambda: [request_to_item(r) for r in body.requests])
+        items = await asyncio.to_thread(
+            lambda: [request_to_item(r, allowed_video_dirs=allowed_video_dirs) for r in body.requests]
+        )
         buckets = _bucket_by_reward(body.requests, items, pool)
 
         timeout_s = cfg.server.score_timeout_s
@@ -146,7 +162,8 @@ def create_app(cfg: ServiceCfg) -> FastAPI:
         for name, bucket_scores in gathered.items():
             indices, _ = buckets[name]
             if isinstance(bucket_scores, Exception):
-                error_msg = repr(bucket_scores)
+                logger.error("reward %r failed: %r", name, bucket_scores)
+                error_msg = "scorer execution failed"
                 for i in indices:
                     errors[i][name] = error_msg
                 continue
