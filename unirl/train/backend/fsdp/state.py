@@ -10,6 +10,8 @@ from torch import Tensor, nn
 from torch.distributed.tensor import DTensor
 from torch.nn.parameter import Parameter
 
+from unirl.train.backend.async_offload import offload_module_pinned, onload_module_pinned
+
 logger = logging.getLogger(__name__)
 
 
@@ -37,7 +39,7 @@ def clip_grad_norm(
 
 
 def fsdp_offload(model: nn.Module) -> None:
-    """Move FSDP-wrapped params + grads to CPU, leaving meta tensors untouched."""
+    """Move FSDP-wrapped params + grads to persistent pinned CPU memory, leaving meta untouched."""
     meta_names = [n for n, p in model.named_parameters() if p.is_meta]
     if meta_names:
         logger.warning(
@@ -46,18 +48,13 @@ def fsdp_offload(model: nn.Module) -> None:
             meta_names[:24],
             " ..." if len(meta_names) > 24 else "",
         )
-    model._apply(lambda t: t if t.is_meta else t.cpu())
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
-    logger.debug("fsdp_offload: offloaded params/grads to CPU")
+    offload_module_pinned(model)
+    logger.debug("fsdp_offload: offloaded params/grads to pinned CPU memory")
 
 
 def fsdp_onload(model: nn.Module, device: torch.device) -> None:
-    """Move FSDP-wrapped params + grads back to device, leaving meta untouched."""
-    model._apply(lambda t: t if t.is_meta else t.to(device))
-    if torch.cuda.is_available():
-        torch.cuda.synchronize()
+    """Move FSDP-wrapped params + grads back via ``non_blocking=True`` copies and sync before returning."""
+    onload_module_pinned(model, device)
     logger.debug("fsdp_onload: onloaded params/grads to %s", device)
 
 

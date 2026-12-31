@@ -152,14 +152,10 @@ def drop_meta_entries(state_dict: StateDict) -> StateDict:
 
 
 def move_optimizer_state(optimizer: torch.optim.Optimizer, device: object) -> None:
-    """Move optimizer state to ``device``; non-fused/capturable ``step`` stays on CPU as it is read via ``.item()``."""
-    for group in optimizer.param_groups:
-        step_device = device if group.get("capturable", False) or group.get("fused", False) else "cpu"
-        for param in group["params"]:
-            state = optimizer.state.get(param, {})
-            for k, v in state.items():
-                if isinstance(v, torch.Tensor):
-                    state[k] = v.to(step_device if k == "step" else device)
+    """Move optimizer state to ``device`` via persistent pinned non-blocking copies."""
+    from unirl.train.backend.async_offload import move_optimizer_state_pinned
+
+    move_optimizer_state_pinned(optimizer, device)
 
 
 def trainable_params(model: nn.Module) -> Iterator[Parameter]:

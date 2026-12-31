@@ -545,6 +545,9 @@ class BaseFSDP2Backend(Remote):
         """Move selected train state to CPU while preserving legacy defaults."""
         if clear_gradients:
             self.optimizer.zero_grad(set_to_none=True)
+        controller = getattr(self.model, "_unirl_activation_offload_controller", None)
+        if controller is not None:
+            controller.drain(synchronize=True)
         if model:
             self._offload_model()
         if optimizer:
