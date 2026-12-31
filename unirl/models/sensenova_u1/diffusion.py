@@ -59,13 +59,19 @@ def resolve_noise_scale(model: torch.nn.Module, image_shape: Tuple[int, int]) ->
     patch = model.patch_size
     merge = int(1 / model.downsample_ratio)
     grid_h, grid_w = height // patch, width // patch
-    scale = model.noise_scale
+    scale = float(model.noise_scale)
+    max_scale = float(model.noise_scale_max_value)
     if model.noise_scale_mode in {"resolution", "dynamic", "dynamic_sqrt"}:
         image_sequence = (grid_h * grid_w) / (merge**2)
         scale *= math.sqrt(image_sequence / model.noise_scale_base_image_seq_len)
-        if model.noise_scale_mode == "dynamic_sqrt":
+        if model.noise_scale_mode == "dynamic_sqrt" and scale > 0.0:
             scale = math.sqrt(scale)
-    return min(scale, model.noise_scale_max_value)
+    if not (math.isfinite(scale) and scale > 0.0 and math.isfinite(max_scale) and max_scale > 0.0):
+        raise ValueError(
+            "SenseNova-U1 noise_scale and noise_scale_max_value must be finite and positive; "
+            f"got scale={scale!r}, max_value={max_scale!r} for image_shape={image_shape!r}."
+        )
+    return min(scale, max_scale)
 
 
 class SenseNovaU1DiffusionStep:
@@ -422,6 +428,17 @@ class SenseNovaU1DiffusionStage(DiffusionStage[SenseNovaU1Conditions]):
                 # prediction so CFG-Zero* does not incorrectly zero every call.
                 step_index=-1,
             )
+
+    def transition_scale(self, conditions: SenseNovaU1Conditions) -> float:
+        """Batch-wide pixel-space scale matching the ``noise_scale`` applied to replayed means."""
+        conditions.validate()
+        scales = {resolve_noise_scale(self.model.model, shape) for shape in set(conditions.image_shapes)}
+        require(
+            len(scales) == 1,
+            "SenseNovaU1DiffusionStage.transition_scale requires one noise scale per batch; "
+            f"got {conditions.image_shapes}.",
+        )
+        return next(iter(scales))
 
     def trainable_module(self) -> torch.nn.Module:
         return self.model.trainable_module()

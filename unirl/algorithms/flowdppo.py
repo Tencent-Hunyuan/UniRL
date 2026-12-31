@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple, Type
 import torch
 
 from unirl.config.require import require
+from unirl.models.types.diffusion import ScaledTransitionStage
 from unirl.types.conditions import Condition
 from unirl.types.segments.latent import LatentSegment
 
@@ -133,6 +134,7 @@ class FlowDPPO(StageAlgorithm):
         require_timestep_chunk_size(timestep_chunk_size, algo="FlowDPPO")
         self.timestep_chunk_size = timestep_chunk_size
         require_replay_anchor_for_batched_replay(self.stage, self.old_logp_source, algo="FlowDPPO")
+        self._transition_scale = self.stage.transition_scale if isinstance(self.stage, ScaledTransitionStage) else None
         self.conditions_cls = conditions_cls
 
     def prepare_segment(
@@ -185,6 +187,11 @@ class FlowDPPO(StageAlgorithm):
 
         target_steps = segment.sde_indices.tolist()
         typed_conds = typed_conditions(conditions, self.conditions_cls)
+        mean_scale = (
+            self._transition_scale(typed_conds)
+            if self._transition_scale is not None and (self.add_kl_coefficient or self.beta > 0.0)
+            else 1.0
+        )
         num_steps = len(target_steps)
         chunks = slice_step_chunks(target_steps, self.timestep_chunk_size)
         policy_terms: List[torch.Tensor] = []
@@ -225,6 +232,7 @@ class FlowDPPO(StageAlgorithm):
                 eta=self.params.eta,
                 device=new_logp.device,
                 add_coefficient=self.add_kl_coefficient,
+                scale=mean_scale,
             )
             adv_b = (
                 advantages.detach().to(dtype=new_logp.dtype, device=new_logp.device).reshape(-1, 1).expand_as(new_logp)
@@ -244,6 +252,19 @@ class FlowDPPO(StageAlgorithm):
             chunk_loss = chunk_policy_loss
             policy_terms.append(chunk_policy_loss.detach() * chunk_weight)
             if self.beta > 0.0:
+                ref_sigma_t = (
+                    sigma_t
+                    if self.add_kl_coefficient
+                    else transition_sigma(
+                        self.stage,
+                        segment=segment,
+                        target_steps=chunk,
+                        eta=self.params.eta,
+                        device=new_means.device,
+                        add_coefficient=True,
+                        scale=mean_scale,
+                    )
+                )
                 kl_ref = reference_kl_loss(
                     self.stage,
                     self.ref_model,
@@ -252,6 +273,7 @@ class FlowDPPO(StageAlgorithm):
                     params=self.params,
                     target_steps=chunk,
                     new_means=new_means,
+                    sigma_t=ref_sigma_t,
                     algo="FlowDPPO",
                 )
                 chunk_loss = chunk_loss + self.beta * kl_ref
