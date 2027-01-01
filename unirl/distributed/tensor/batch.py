@@ -491,8 +491,11 @@ class Batch:
         return instance
 
     def to_device(self: T, device: Union[str, torch.device]) -> T:
-        """Move all tensor-like values to *device*."""
-        kwargs: Dict[str, Any] = {f.name: _move_value(getattr(self, f.name), device) for f in dc_fields(self)}  # type: ignore[arg-type]
+        """Move tensors to the requested device, honoring per-field device overrides."""
+        kwargs: Dict[str, Any] = {
+            f.name: _move_value(getattr(self, f.name), f.metadata.get("device", device))
+            for f in dc_fields(self)  # type: ignore[arg-type]
+        }
         instance = type(self)(**kwargs)
         if self._packed_cu_seqlens is not None:
             instance._packed_cu_seqlens = self._packed_cu_seqlens.to(device)
